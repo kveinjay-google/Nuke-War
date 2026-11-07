@@ -1,0 +1,24 @@
+--- a/src/runtime/hle/hle.h
++++ b/src/runtime/hle/hle.h
+@@ -68,6 +68,8 @@
+ // Pseudo module handles for DLLs the game loads (LoadLibrary/
+ // GetModuleHandle). Returns 0 for DLLs we don't provide.
+ uint32_t ModuleHandle(const std::string& dll);
++// Inspect actual static registrars without allocating guest thunks.
++bool HasHandler(const std::string& dll, const std::string& name);
+ // Thunk address for dll!name (GetProcAddress); 0 if not implemented.
+ uint32_t ProcAddress(uint32_t hmodule, const std::string& name);
+ 
+--- a/src/runtime/hle/hle.cpp
++++ b/src/runtime/hle/hle.cpp
+@@ -168,6 +168,10 @@
+   c.esp += 4 + (d.nargs > 0 ? 4 * uint32_t(d.nargs) : 0);
+ }
+ 
++bool HasHandler(const std::string& dll, const std::string& name) {
++  return Registry().count({NormaliseDll(dll), name}) != 0;
++}
++
+ uint32_t ModuleHandle(const std::string& dll) {
+   std::string n = NormaliseDll(dll);
+   const auto& k = KnownDlls();

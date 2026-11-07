@@ -1,0 +1,37 @@
+{
+  "version": 2,
+  "columns": 6,
+  "rows": 6,
+  "cell_pixels": 209,
+  "caption_start": 0.79,
+  "assets": [
+    {
+      "race": "Human",
+      "file": "TouchBadgesHuman-v2.png",
+      "sha256": "a91f5c406738fdf5bca4efcfa214164e895a53daab4b5c14c878453f88e15e70",
+      "width": 1254,
+      "height": 1254
+    },
+    {
+      "race": "Orc",
+      "file": "TouchBadgesOrc-v2.png",
+      "sha256": "eec5659912caa1e60fd82981c63bbe6082b437502eed80ea49a5227d43d1e109",
+      "width": 1254,
+      "height": 1254
+    },
+    {
+      "race": "NightElf",
+      "file": "TouchBadgesNightElf-v2.png",
+      "sha256": "50b6e80d26a4bdaa53a698ede8fb907f4d6088b68b38aed155aa5f52d4baf87d",
+      "width": 1254,
+      "height": 1254
+    },
+    {
+      "race": "Undead",
+      "file": "TouchBadgesUndead-v2.png",
+      "sha256": "80dae12e6e9d127b2ec9b867e1a805a1fbcbce000f47a10cc0a22f7927ab03c6",
+      "width": 1254,
+      "height": 1254
+    }
+  ]
+}

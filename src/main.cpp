@@ -14,6 +14,16 @@
 #include <string>
 
 #include "runtime/runtime.h"
+#include "../platform/ios/game/PlayerName.h"
+#ifndef REFROZEN_DYNAMIC_MODULE
+#include "../platform/ios/game/TouchGameQueue.h"
+#include "../platform/ios/game/CommandPopup.h"
+#include "../platform/ios/game/HudPresentation.h"
+#endif
+#ifdef REFROZEN_IOS
+#include "runtime/display.h"
+#include "DisplayPolicy.h"
+#endif
 
 #ifdef REFROZEN_DYNAMIC_MODULE
 #include <dlfcn.h>
@@ -39,11 +49,20 @@ recomp::GameConfig Config() {
     g.registry.push_back({std::string(root) + kWar3Key, "GamePath", dir + "Frozen Throne.exe"});
   }
   g.registry.push_back({std::string("HKCU\\") + kWar3Key, "Program", dir + "Warcraft III.exe"});
+  // First-run seed only: persisted names remain owned by the game.
+  g.registry.push_back({std::string("HKCU\\") + kWar3Key + "\\String", "userlocal", refrozen::ios::defaultPlayerName});
   // Settings game.dll keeps as DWORDs. seenintromovie: the intro has been
   // seen, so it is not played (it needs DirectShow, blizzard.ax). Gfx
   // OpenGL: the game's own OpenGL renderer instead of Direct3D 8.
   g.registry_dwords.push_back({std::string("HKCU\\") + kWar3Key + "\\Misc", "seenintromovie", 1});
   g.registry_dwords.push_back({std::string("HKCU\\") + kWar3Key, "Gfx OpenGL", 1});
+#ifdef REFROZEN_IOS
+  int width=0,height=0;recomp::DesktopSize(&width,&height);
+  const auto pixels=refrozen::ios::landscapeDisplay(width,height);
+  g.registry_overrides.push_back({std::string("HKCU\\") + kWar3Key + "\\Video", "reswidth", uint32_t(pixels.width)});
+  g.registry_overrides.push_back({std::string("HKCU\\") + kWar3Key + "\\Video", "resheight", uint32_t(pixels.height)});
+  std::fprintf(stderr,"ios-display: native landscape request=%dx%d reported=%dx%d\n",pixels.width,pixels.height,width,height);
+#endif
   g.lifted_dlls = {
       {"msvcr80.dll"},  // imported by war3.exe, game.dll, Storm.dll
       {"Storm.dll"},    // imported by war3.exe and game.dll (by ordinal)
@@ -134,5 +153,34 @@ int main(int argc, char** argv) {
 #ifdef REFROZEN_DYNAMIC_MODULE
   if (!LoadGameModule(module)) return 3;
 #endif
+#ifndef REFROZEN_DYNAMIC_MODULE
+#ifndef REFROZEN_IOS
+  refrozen::ios::hud::requested.store(std::getenv("REFROZEN_NATIVE_HUD")!=nullptr);
+  if(refrozen::ios::hud::requested.load()){
+    refrozen::ios::hud::install();
+    refrozen::ios::hud::setMapDestination({.78,.16,.96,.40});
+    refrozen::ios::popup::install();
+  }
+#endif
+  refrozen::touch::ResetTouchGameQueue();
+  refrozen::touch::RegisterTouchCancel();
+  // Opt-in local validation of the same game-side popup bridge used on iOS.
+  if (const char* diagnostic=std::getenv("REFROZEN_POPUP_DIAGNOSTIC"); diagnostic&&std::string_view(diagnostic)=="1") {
+    refrozen::ios::popup::install();
+    refrozen::ios::popup::setEnabled(true);
+  }
+#endif
+  // Existing registry files bypass GameConfig seeds. Migrate legacy defaults
+  // before RunProcess owns the registry, while retaining player-chosen names.
+  std::filesystem::path playerData;
+  if(const char* data=std::getenv("XDG_DATA_HOME");data&&*data)playerData=data;
+  else if(const char* home=std::getenv("HOME");home&&*home){
+#ifdef __APPLE__
+    playerData=std::filesystem::path(home)/"Library/Application Support";
+#else
+    playerData=std::filesystem::path(home)/".local/share";
+#endif
+  }
+  if(!playerData.empty())refrozen::ios::migratePlayerName(playerData/"refrozen/registry.txt");
   return recomp::RunProcess(Config(), exe.string(), game_dir, args);
 }

@@ -1,0 +1,37 @@
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -525,8 +525,8 @@
+ void HandleSdlEvent(const SDL_Event& input) {
+   SDL_Event decoded{};
+   bool native_completed_tap = false;
+-  const SDL_Event& e = hle::DecodeNativeTouchButton(input, &decoded, &native_completed_tap)
+-                           ? decoded : input;
++  const bool native_button = hle::DecodeNativeTouchButton(input, &decoded, &native_completed_tap);
++  const SDL_Event& e = native_button ? decoded : input;
+   switch (e.type) {
+     case SDL_EVENT_QUIT: {
+       std::lock_guard<std::recursive_mutex> l(g_mu);
+@@ -736,7 +736,14 @@
+       int ox, oy;
+       WindowOrigin(h, &ox, &oy);
+ #ifdef SDL_PLATFORM_IOS
+-      if (e.button.which == SDL_TOUCH_MOUSEID) {
++      constexpr bool ios_button_coordinates = true;
++#else
++      constexpr bool ios_button_coordinates = false;
++#endif
++      // Explicit native envelopes also support host-only integration tests.
++      // Ordinary host mouse/synthesized events retain virtual cursor semantics.
++      if (native_button || hle::UseAbsoluteTouch(ios_button_coordinates,
++                                                e.button.which == SDL_TOUCH_MOUSEID)) {
+         // A repeated tap may produce no motion event, and the guest may
+         // have re-centred since the last one. The button owns its position.
+         int px, py;
+@@ -751,7 +758,6 @@
+         g_mouse_x = point.x;
+         g_mouse_y = point.y;
+       }
+-#endif
+       int x = g_mouse_x - ox, y = g_mouse_y - oy;  // latest event position
+       if (e.button.button >= SDL_BUTTON_LEFT && e.button.button <= SDL_BUTTON_X2) {
+         // SDL: left, middle, right, X1, X2; DirectInput: left, right, middle.

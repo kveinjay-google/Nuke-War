@@ -1,0 +1,66 @@
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -447,7 +447,7 @@
+ // maps through that rectangle (gfx::FramePoint: over the bars it is at the
+ // frame's edge). False, and the point as it is, when the two are the same
+ // size.
+-bool ClientPoint(uint32_t hwnd, float x, float y, int* cx, int* cy) {
++bool ClientPoint(uint32_t hwnd, float x, float y, int* cx, int* cy, bool original=false) {
+   int cw = 0, ch = 0;
+   SDL_Window* sdl;
+   {
+@@ -457,12 +457,10 @@
+     if (w) GameClientSize(*w, &cw, &ch);
+   }
+   int ww = 0, wh = 0;
+-  if (!sdl || !SDL_GetWindowSize(sdl, &ww, &wh) || ww <= 0 || wh <= 0 || cw <= 0 || ch <= 0 ||
+-      (ww == cw && wh == ch)) {
+-    *cx = int(x);
+-    *cy = int(y);
+-    return false;
++  if (!sdl || !SDL_GetWindowSize(sdl, &ww, &wh) || ww <= 0 || wh <= 0 || cw <= 0 || ch <= 0) {
++    *cx = int(x);*cy = int(y);return false;
+   }
+   gfx::FramePoint(cw, ch, ww, wh, x, y, cx, cy);
++  if(!original)if(auto mapper=hle::nativeFramePointMapper.load())mapper(cw,ch,cx,cy);
+   return true;
+ }
+@@ -690,7 +688,7 @@
+       int ox, oy;
+       WindowOrigin(h, &ox, &oy);
+       int px, py;
+-      ClientPoint(h, e.motion.x, e.motion.y, &px, &py);
++      ClientPoint(h, e.motion.x, e.motion.y, &px, &py, nativeTargetDispatch||e.motion.which==hle::nativeHUDPointer);
+       int mw, mh;
+       if (!Background() || e.motion.which == kTestPointer) {
+         g_real_x = px;
+@@ -714,7 +712,7 @@
+ #else
+       constexpr bool ios_touch_coordinates = false;
+ #endif
+-      if (hle::UseAbsoluteTouch(ios_touch_coordinates, e.motion.which == SDL_TOUCH_MOUSEID)) {
++      if (e.motion.which==hle::nativeHUDPointer || hle::UseAbsoluteTouch(ios_touch_coordinates, e.motion.which == SDL_TOUCH_MOUSEID)) {
+         const auto point = hle::TouchScreenPoint(px, py, ox, oy, clipped,
+                                                g_clip.l, g_clip.t, g_clip.r, g_clip.b);
+         g_mouse_x = point.x;
+@@ -836,7 +834,7 @@
+         // A repeated tap may produce no motion event, and the guest may
+         // have re-centred since the last one. The button owns its position.
+         int px, py;
+-        ClientPoint(h, e.button.x, e.button.y, &px, &py);
++        ClientPoint(h, e.button.x, e.button.y, &px, &py, nativeTargetDispatch);
+         g_real_x = px;
+         g_real_y = py;
+         g_pointer_inside = true;
+--- a/src/runtime/hle/native_runtime_options.h
++++ b/src/runtime/hle/native_runtime_options.h
+@@ -4,6 +4,9 @@
+ namespace recomp::hle {
+ // Shared by the UIKit main thread and the runtime event owner. Absolute
+ // positions and native touch deltas retain their coordinate system.
++inline constexpr uint32_t nativeHUDPointer=0xfffffff0u;
++using NativeFramePointMapper=void(*)(int,int,int*,int*);
++inline std::atomic<NativeFramePointMapper> nativeFramePointMapper{nullptr};
+ inline std::atomic<bool> nativeMouseInvertY{false};
+ inline void SetMouseInvertY(bool invert){nativeMouseInvertY.store(invert,std::memory_order_relaxed);}
+ inline float PhysicalMouseY(float delta,bool touch){

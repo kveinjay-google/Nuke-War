@@ -1,0 +1,72 @@
+--- a/src/runtime/hle/present.cpp
++++ b/src/runtime/hle/present.cpp
+@@ -1,6 +1,7 @@
+ // Frame presentation shared by the graphics APIs (ddraw, opengl32).
+ 
+ #include "runtime/hle/present.h"
++#include "runtime/hle/native_runtime_options.h"
+ 
+ #include <SDL3/SDL.h>
+ 
+@@ -71,6 +72,7 @@
+     g_shot_name.clear();
+   }
+   dev.Present();
++  RecordPresentedFrame();
+   // Loading screens present without pumping messages; keep answering the
+   // window system (compositor pings) so the window does not look hung.
+   // Events are only queued for the game, as Windows would.
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -32,6 +32,7 @@
+ #include "runtime/hle/user32_window.h"
+ #include "runtime/hle/touch_pointer.h"
+ #include "runtime/hle/native_touch_event.h"
++#include "runtime/hle/native_runtime_options.h"
+ #include "runtime/hle/native_text_event.h"
+ #include "runtime/hle/native_cancel_event.h"
+ #include "runtime/hle/native_message_exports.h"
+@@ -608,6 +609,7 @@
+       break;
+     }
+     case SDL_EVENT_MOUSE_MOTION: {
++      const float relative_y=hle::PhysicalMouseY(e.motion.yrel,e.motion.which==SDL_TOUCH_MOUSEID);
+       uint32_t h = HwndForSdl(e.motion.windowID);
+       if (!h) break;
+       int ox, oy;
+@@ -623,7 +625,7 @@
+       {
+         static float rx = 0, ry = 0;  // sub-mickey remainder
+         rx += e.motion.xrel;
+-        ry += e.motion.yrel;
++        ry += relative_y;
+         int dx = int(rx), dy = int(ry);
+         rx -= dx;
+         ry -= dy;
+@@ -653,7 +655,7 @@
+         // mouse look turns the same windowed, fullscreen and in any mode.
+         static float fx = 0, fy = 0;  // sub-pixel remainder
+         fx += e.motion.xrel;
+-        fy += e.motion.yrel;
++        fy += relative_y;
+         int dx = int(fx), dy = int(fy);
+         fx -= dx;
+         fy -= dy;
+--- /dev/null
++++ b/src/runtime/hle/native_runtime_options.h
+@@ -0,0 +1,15 @@
++#pragma once
++#include <atomic>
++#include <cstdint>
++namespace recomp::hle {
++// Shared by the UIKit main thread and the runtime event owner. Absolute
++// positions and native touch deltas retain their coordinate system.
++inline std::atomic<bool> nativeMouseInvertY{false};
++inline void SetMouseInvertY(bool invert){nativeMouseInvertY.store(invert,std::memory_order_relaxed);}
++inline float PhysicalMouseY(float delta,bool touch){
++  return !touch&&nativeMouseInvertY.load(std::memory_order_relaxed)?-delta:delta;
++}
++inline std::atomic<uint64_t> nativePresentedFrames{0};
++inline void RecordPresentedFrame(){nativePresentedFrames.fetch_add(1,std::memory_order_relaxed);}
++inline uint64_t PresentedFrameCount(){return nativePresentedFrames.load(std::memory_order_relaxed);}
++}

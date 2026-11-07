@@ -1,0 +1,38 @@
+cmake_minimum_required(VERSION 3.25)
+project(ReFrozenAtomicRuntime LANGUAGES C CXX OBJCXX)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" OR NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+  message(FATAL_ERROR "Requires iPhoneOS arm64")
+endif()
+get_filename_component(REFROZEN_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../.." ABSOLUTE)
+set(X86RECOMP_DIR "${REFROZEN_ROOT}/tools/x86recomp" CACHE PATH "Pinned patched runtime")
+set(FAULT_FIXTURE "${REFROZEN_ROOT}/build/ios-atomic-fixture/generated" CACHE PATH "Self-authored lifted fixture")
+set(RECOMP_LIBRARY_TYPE STATIC CACHE STRING "iOS static runtime" FORCE)
+set(RECOMP_BUILD_HOST_TOOLS OFF CACHE BOOL "Separate host lifter" FORCE)
+set(RECOMP_BUILD_TESTS OFF CACHE BOOL "No host tests in target" FORCE)
+set(RECOMP_FAULTABLE_MEMORY ON CACHE BOOL "Controlled scalar fault experiment" FORCE)
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+add_subdirectory("${X86RECOMP_DIR}" runtime)
+if(NOT FFMPEG_FOUND)
+  message(FATAL_ERROR "Use the real iPhoneOS FFmpeg dependency installation")
+endif()
+recomp_add_lifted(atomic_lifted "${FAULT_FIXTURE}/lifted")
+if(NOT TARGET atomic_lifted OR NOT EXISTS "${FAULT_FIXTURE}/t.exe")
+  message(FATAL_ERROR "Run tests/ios/build_atomic_runtime.sh to produce the self-authored fixture")
+endif()
+set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/atomic-build-manifest.json" PROPERTIES GENERATED TRUE MACOSX_PACKAGE_LOCATION Resources)
+add_executable(ReFrozenAtomicRuntime MACOSX_BUNDLE "${CMAKE_CURRENT_BINARY_DIR}/atomic-build-manifest.json" Entry.mm $<TARGET_OBJECTS:atomic_lifted> "${FAULT_FIXTURE}/t.exe")
+set_source_files_properties("${FAULT_FIXTURE}/t.exe" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+target_include_directories(ReFrozenAtomicRuntime PRIVATE "${X86RECOMP_DIR}/src" "${CMAKE_CURRENT_BINARY_DIR}" "${FAULT_FIXTURE}")
+target_compile_features(ReFrozenAtomicRuntime PRIVATE cxx_std_20)
+set(_hle recomp_runtime recomp_opengl recomp_dsound recomp_mss32 recomp_bink
+  recomp_dbghelp recomp_dinput8 recomp_xinput recomp_d3d7 recomp_d3d9)
+target_link_libraries(ReFrozenAtomicRuntime PRIVATE ${_hle} "-framework UIKit" "-framework Foundation")
+string(JOIN "," _hle_override ${_hle})
+set_property(TARGET ReFrozenAtomicRuntime PROPERTY LINK_LIBRARY_OVERRIDE "WHOLE_ARCHIVE,${_hle_override}")
+target_link_options(ReFrozenAtomicRuntime PRIVATE "LINKER:-map,${CMAKE_CURRENT_BINARY_DIR}/ReFrozenAtomicRuntime.linkmap")
+set_target_properties(ReFrozenAtomicRuntime PROPERTIES
+  MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist"
+  MACOSX_BUNDLE_GUI_IDENTIFIER org.refrozen.local.kevin.atomicruntime
+  MACOSX_BUNDLE_BUNDLE_NAME ReFrozenAtomicRuntime
+  MACOSX_BUNDLE_BUNDLE_VERSION 1 MACOSX_BUNDLE_SHORT_VERSION_STRING 0.1.0
+  XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED NO)

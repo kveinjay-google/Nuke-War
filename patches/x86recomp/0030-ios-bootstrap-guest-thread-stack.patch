@@ -1,0 +1,192 @@
+--- a/src/runtime/process.cpp
++++ b/src/runtime/process.cpp
+@@ -7,6 +7,7 @@
+ #include <unistd.h>
+ 
+ #include <thread>
++#include <cerrno>
+ #include <algorithm>
+ #include <cctype>
+ #include <cstdio>
+@@ -23,6 +24,12 @@
+ #include "runtime/lifted.h"
+ #include "runtime/log.h"
+ #include "runtime/platform.h"
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#if TARGET_OS_IPHONE
++#include "runtime/host_thread_stack.h"
++#endif
++#endif
+ #include "runtime/runtime.h"
+ #include "runtime/sse.h"
+ #include "runtime/stall.h"
+@@ -227,15 +234,60 @@
+   return r;
+ }
+ 
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++struct HostThreadBootstrap {
++  void* (*fn)(void*);
++  void* arg;
++};
++static void* HostThreadBootstrapMain(void* arg) {
++  std::unique_ptr<HostThreadBootstrap> start(static_cast<HostThreadBootstrap*>(arg));
++  const HostStackResult result = RunWithGuestHostStack(kHostStack, start->fn, start->arg);
++  if (result.error) FatalF("guest host-stack mapping failed: rc=%d (%s), stack=%zu",
++                           result.error, std::strerror(result.error), kHostStack);
++  return result.value;
++}
++#endif
++
+ // Starts fn(arg) on a new detached host thread with the big guest stack.
+ static void SpawnHostThread(void* (*fn)(void*), void* arg) {
+   pthread_attr_t attr;
+-  pthread_attr_init(&attr);
+-  pthread_attr_setstacksize(&attr, kHostStack);
++  int rc = pthread_attr_init(&attr);
++  if (rc) FatalF("pthread_attr_init failed: rc=%d (%s), requested_stack=%zu",
++                 rc, std::strerror(rc), kHostStack);
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++  // libpthread's large implicit stack allocation failed on device with
++  // EAGAIN/errno0. Retain the 256MiB guest stack through explicit mmap plus
++  // the production same-thread RunOnStack path; pthread only bootstraps it.
++  std::unique_ptr<HostThreadBootstrap> bootstrap(new HostThreadBootstrap{fn, arg});
++  fn = HostThreadBootstrapMain;
++  arg = bootstrap.get();
++#else
++  rc = pthread_attr_setstacksize(&attr, kHostStack);
++  if (rc) {
++    pthread_attr_destroy(&attr);
++    FatalF("pthread_attr_setstacksize failed: rc=%d (%s), requested_stack=%zu",
++           rc, std::strerror(rc), kHostStack);
++  }
++#endif
++  size_t effective = 0;
++  int query_rc = pthread_attr_getstacksize(&attr, &effective);
++  if (query_rc) {
++    pthread_attr_destroy(&attr);
++    FatalF("pthread_attr_getstacksize failed: rc=%d (%s)", query_rc, std::strerror(query_rc));
++  }
+   pthread_t th;
+-  if (pthread_create(&th, &attr, fn, arg) != 0) FatalF("pthread_create failed");
++  errno = 0;
++  rc = pthread_create(&th, &attr, fn, arg);
++  const int create_errno = errno;
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++  if (!rc) bootstrap.release();  // worker owns the starter, even if it already exited
++#endif
+   pthread_attr_destroy(&attr);
+-  pthread_detach(th);
++  if (rc) FatalF("pthread_create failed: rc=%d (%s), errno=%d (%s), requested_stack=%zu effective_stack=%zu page_size=%ld",
++                 rc, std::strerror(rc), create_errno, std::strerror(create_errno),
++                 kHostStack, effective, sysconf(_SC_PAGESIZE));
++  rc = pthread_detach(th);
++  if (rc) FatalF("pthread_detach failed: rc=%d (%s)", rc, std::strerror(rc));
+ }
+ 
+ struct ThreadStart {
+--- /dev/null
++++ b/src/runtime/host_thread_stack.h
+@@ -0,0 +1,101 @@
++#pragma once
++// Ordinary pthread bootstrap plus an explicitly owned, lazily backed guest
++// stack. The owner remains on the bootstrap stack through normal/C++ unwind.
++#include <atomic>
++#include <cstdio>
++#include <cerrno>
++#ifdef __APPLE__
++#include <mach/mach.h>
++#endif
++#include <cstddef>
++#include <cstdint>
++#include <sys/mman.h>
++#include <unistd.h>
++#include "runtime/platform.h"
++namespace recomp {
++struct HostStackResult { int error; void* value; };
++namespace host_stack_detail {
++struct Frame { void* (*fn)(void*); void* arg; void* result = nullptr; };
++inline thread_local Frame* current = nullptr;
++inline void Invoke() { current->result = current->fn(current->arg); }
++struct FrameScope {
++  Frame* previous;
++  explicit FrameScope(Frame* frame) : previous(current) { current = frame; }
++  ~FrameScope() { current = previous; }
++};
++inline std::atomic<size_t> attempts{0}, successes{0}, active{0}, peak{0};
++inline void Diagnose(const char* phase, size_t attempt, size_t bytes, size_t total,
++                     void* address, int error) {
++  unsigned long long vm = 0, rss = 0;
++  unsigned threads = 0;
++  int vm_rc = -1, threads_rc = -1;
++#ifdef __APPLE__
++  mach_task_basic_info_data_t info{};
++  mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
++  vm_rc = task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
++                    reinterpret_cast<task_info_t>(&info), &count);
++  if (vm_rc == KERN_SUCCESS) { vm = info.virtual_size; rss = info.resident_size; }
++  thread_act_array_t list = nullptr;
++  mach_msg_type_number_t n = 0;
++  threads_rc = task_threads(mach_task_self(), &list, &n);
++  if (threads_rc == KERN_SUCCESS) {
++    threads = n;
++    for (mach_msg_type_number_t i = 0; i < n; ++i)
++      mach_port_deallocate(mach_task_self(), list[i]);
++    vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(list),
++                  n * sizeof(thread_t));
++  }
++#endif
++  flockfile(stderr);
++  fprintf(stderr, "host-stack: phase=%s attempt=%zu requested=%zu total=%zu "
++          "prot=%d flags=%d fd=-1 offset=0 address=%p rc=%d "
++          "successes=%zu active=%zu peak=%zu task_vm=%llu task_rss=%llu "
++          "task_threads=%u vm_rc=%d threads_rc=%d\n", phase, attempt, bytes,
++          total, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, address,
++          error, successes.load(), active.load(), peak.load(), vm, rss, threads,
++          vm_rc, threads_rc);
++  funlockfile(stderr);
++}
++struct Mapping {
++  void* address;
++  size_t size;
++  ~Mapping() {
++    if (munmap(address, size) == 0) active.fetch_sub(1);
++  }
++};
++}  // namespace host_stack_detail
++inline HostStackResult RunWithGuestHostStack(ptrdiff_t requested,
++                                            void* (*fn)(void*), void* arg) {
++  constexpr ptrdiff_t kMinimum = 64u << 10;
++  constexpr ptrdiff_t kMaximum = 256u << 20;
++  // Validate signed values before conversions, allocation, or callback entry.
++  const long page = sysconf(_SC_PAGESIZE);
++  if (!fn || requested < kMinimum || requested > kMaximum || page <= 0 ||
++      requested % page) return {EINVAL, nullptr};
++  const size_t bytes = size_t(requested), total = bytes + size_t(page);
++  const size_t attempt = host_stack_detail::attempts.fetch_add(1) + 1;
++  void* address = mmap(nullptr, total, PROT_NONE,
++                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++  if (address == MAP_FAILED) {
++    const int error = errno;
++    host_stack_detail::Diagnose("mmap-failed", attempt, bytes, total, address, error);
++    return {error, nullptr};
++  }
++  host_stack_detail::successes.fetch_add(1);
++  const size_t live = host_stack_detail::active.fetch_add(1) + 1;
++  size_t old = host_stack_detail::peak.load();
++  while (old < live && !host_stack_detail::peak.compare_exchange_weak(old, live)) {}
++  host_stack_detail::Diagnose("mapped", attempt, bytes, total, address, 0);
++  host_stack_detail::Mapping owner{address, total};
++  void* stack = static_cast<char*>(address) + page;  // downward-growing guard
++  if (mprotect(stack, bytes, PROT_READ | PROT_WRITE)) {
++    const int error = errno;
++    host_stack_detail::Diagnose("mprotect-failed", attempt, bytes, total, address, error);
++    return {error, nullptr};
++  }
++  host_stack_detail::Frame frame{fn, arg};
++  host_stack_detail::FrameScope restore(&frame);
++  platform::RunOnStack(stack, bytes, host_stack_detail::Invoke);
++  return {0, frame.result};
++}
++}  // namespace recomp

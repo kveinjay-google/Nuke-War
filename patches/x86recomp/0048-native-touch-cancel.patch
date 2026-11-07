@@ -1,0 +1,54 @@
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -34,4 +34,5 @@
+ #include "runtime/hle/native_touch_event.h"
+ #include "runtime/hle/native_text_event.h"
++#include "runtime/hle/native_cancel_event.h"
+ #include "runtime/hle/native_message_exports.h"
+ #include "runtime/hle/win32.h"
+@@ -525,4 +526,8 @@
+
+ void HandleSdlEvent(const SDL_Event& input) {
++  if(input.type==hle::NativeCancelType()){
++    if(uint32_t h=HwndForSdl(input.user.windowID))Post(h,hle::NativeCancelMessage,input.user.code==1?1:0,0);
++    return;
++  }
+   SDL_WindowID text_window = 0;
+   unsigned text_byte = 0;
+@@ -1395,5 +1400,5 @@
+     // Automated runs take input only from <ID>_TEST_INPUT: their windows
+     // are on someone's desktop and stray clicks must not drive them.
+-    if (Background() && (e.type == hle::NativeTextByteType() ||
++    if (Background() && (e.type == hle::NativeCancelType() || e.type == hle::NativeTextByteType() ||
+                          e.type == hle::NativeTouchButtonType() ||
+                          e.type == SDL_EVENT_MOUSE_MOTION ||
+@@ -2249,4 +2254,11 @@
+   uint32_t m = Arg(c, 0);
+   uint32_t hwnd = Rd32(m), msg = Rd32(m + 4);
++  if(msg==hle::NativeCancelMessage){
++    uint32_t proc=0;
++    {std::lock_guard<std::recursive_mutex> lock(g_mu);
++     Window* w=Win(hwnd);if(!w||w->destroyed||w->tid!=CurrentThread()->tid)return 0;proc=w->wndproc;}
++    if(auto handler=hle::nativeCancelHandler.load())handler(c,hwnd,proc,Rd32(m+8)==1);
++    return 0;
++  }
+   // WM_TIMER from a timer with a TIMERPROC goes to the procedure.
+   if (msg == WM_TIMER && Rd32(m + 12))
+--- /dev/null
++++ b/src/runtime/hle/native_cancel_event.h
+@@ -0,0 +1,15 @@
++#pragma once
++#include <SDL3/SDL.h>
++#include <atomic>
++#include "runtime/ctx.h"
++namespace recomp::hle {
++// Value-only event. Dispatch on the window owner, never UIKit or the SDL pump.
++inline constexpr uint32_t NativeCancelMessage=0x8000+0x524;
++using NativeCancelHandler=void(*)(Ctx&,uint32_t,uint32_t,bool);
++inline std::atomic<NativeCancelHandler> nativeCancelHandler{nullptr};
++inline Uint32 NativeCancelType(){static const Uint32 type=SDL_RegisterEvents(1);return type;}
++inline bool PushNativeCancel(SDL_WindowID window,bool selectionOnly=false){
++ const auto type=NativeCancelType();if(!window||!type)return false;
++ SDL_Event e{};e.type=type;e.user.windowID=window;e.user.code=selectionOnly?1:0;return SDL_PushEvent(&e);
++}
++}

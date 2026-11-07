@@ -1,0 +1,53 @@
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -30,6 +30,7 @@
+ #include "runtime/hle/kernel32_state.h"
+ #include "runtime/hle/present.h"
+ #include "runtime/hle/user32_window.h"
++#include "runtime/hle/touch_pointer.h"
+ #include "runtime/hle/win32.h"
+ #include "runtime/log.h"
+ #include "runtime/stall.h"
+@@ -604,7 +605,17 @@
+       }
+       AttachClip();
+       bool clipped = g_clip.on && g_clip.hwnd == h;
+-      if (clipped || ExclusiveSize(h, &mw, &mh)) {
++#ifdef SDL_PLATFORM_IOS
++      constexpr bool ios_touch_coordinates = true;
++#else
++      constexpr bool ios_touch_coordinates = false;
++#endif
++      if (hle::UseAbsoluteTouch(ios_touch_coordinates, e.motion.which == SDL_TOUCH_MOUSEID)) {
++        const auto point = hle::TouchScreenPoint(px, py, ox, oy, clipped,
++                                               g_clip.l, g_clip.t, g_clip.r, g_clip.b);
++        g_mouse_x = point.x;
++        g_mouse_y = point.y;
++      } else if (clipped || ExclusiveSize(h, &mw, &mh)) {
+         // Virtual cursor: the game recentres it with SetCursorPos every
+         // frame and steers its own pointer by the difference, as on a
+         // fullscreen Windows desktop. Real motion moves the virtual
+--- /dev/null
++++ b/src/runtime/hle/touch_pointer.h
+@@ -0,0 +1,21 @@
++#pragma once
++#include <algorithm>
++namespace recomp::hle {
++// Synthetic iOS touch has a position; physical mouse movement retains the
++// existing relative/exclusive cursor semantics on every platform.
++constexpr bool UseAbsoluteTouch(bool ios, bool synthetic_touch) {
++  return ios && synthetic_touch;
++}
++struct TouchPoint { int x, y; };
++// ClientPoint already mapped SDL logical window points through the fitted
++// framebuffer. Add the guest screen origin exactly once, then apply ClipCursor.
++inline TouchPoint TouchScreenPoint(int cx, int cy, int ox, int oy, bool clipped,
++                                   int left, int top, int right, int bottom) {
++  TouchPoint p{ox + cx, oy + cy};
++  if (clipped) {
++    p.x = std::clamp(p.x, left, std::max(left, right - 1));
++    p.y = std::clamp(p.y, top, std::max(top, bottom - 1));
++  }
++  return p;
++}
++}  // namespace recomp::hle

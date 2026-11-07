@@ -1,0 +1,72 @@
+#include "runtime/lifted.h"
+#include "runtime/runtime.h"
+#include "runtime/hle/native_touch_dispatch.h"
+#include "TouchGameQueue.h"
+#include "GameCheatBridge.h"
+#include "CameraFollow.h"
+#include <sys/mman.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <stdexcept>
+#include <thread>
+namespace recomp {
+uint8_t* g_guest_base;
+static thread_local Thread thread{1};
+Thread* CurrentThread(){return &thread;}
+uint32_t Rd32(uint32_t va){uint32_t v;std::memcpy(&v,g_guest_base+va,4);return v;}
+void wr(uint32_t va,uint32_t v){std::memcpy(g_guest_base+va,&v,4);}
+namespace hle {
+namespace {thread_local uint64_t token;}
+uint64_t CurrentNativeTouchToken(){return token;}
+uint64_t ExchangeNativeTouchToken(uint64_t value){auto previous=token;token=value;return previous;}
+}
+void check(bool ok,const char* name){if(!ok){std::fprintf(stderr,"FAIL %s\n",name);std::exit(1);}std::printf("ok %s\n",name);}
+void pump();
+namespace gen {
+using namespace ::recomp::lift;
+void f_6F6C6040(Ctx&);void f_6F6C60B0(Ctx&);void f_6F6C6720(Ctx&);void f_6F631490(Ctx&);
+@RING_BODIES@
+static uint64_t seen;
+static bool throwing,edit,copy,synthetic,nestedThrow;
+void f_6F6C6720_lifted(Ctx& c){
+ if(nestedThrow){nestedThrow=false;pump();throw GuestResume{123,456,0};}
+ if(throwing)throw GuestResume{123,456,0};
+ auto s=c.esp;auto a=c.ecx,b=c.edx,d=Rd32(s+4),e=Rd32(s+8),f=Rd32(s+12);
+ if(synthetic){wr(a,9);wr(b,100);wr(d,200);wr(e,1);wr(f,99);c.eax=1;c.esp=s+16;return;}
+ c.esp-=24;wr(c.esp,0x6F6C68BB);wr(c.esp+4,a);wr(c.esp+8,b);wr(c.esp+12,d);wr(c.esp+16,e);wr(c.esp+20,f);
+ f_6F6C60B0(c);c.esp=s+16;c.eax=1;
+ if(edit)wr(b,Rd32(b)^1);
+ if(copy){for(unsigned i=0;i<4;++i)wr(0x4000+i*4,Rd32(b+i*4));}
+}
+void f_6F631490_lifted(Ctx& c){seen=hle::CurrentNativeTouchToken();if(throwing)throw std::runtime_error("dispatch");c.esp+=4;}
+}
+void enqueue(uint64_t token,uint32_t kind=9){Ctx c{};c.esp=0x10000;for(unsigned i=0;i<5;++i)wr(c.esp+4+i*4,i?100*i:kind);hle::NativeTouchCallbackScope scope(token);gen::f_6F6C6040(c);check(c.esp==0x10018,"original enqueue stack preserved");}
+void pump(){Ctx c{};c.esp=0x20000;c.ecx=0x3000;c.edx=0x3004;wr(c.esp,0x6F63163B);for(unsigned i=0;i<3;++i)wr(c.esp+4+i*4,0x3008+4*i);gen::f_6F6C6720(c);check(c.esp==0x20010,"original pump stack preserved");}
+void dispatch(uint32_t pointer=0x3004,uint32_t stack=0x2000c){Ctx c{};c.esp=stack;c.edx=Rd32(0x3000);c.eax=pointer;wr(c.esp,0x6F631653);gen::seen=999;gen::f_6F631490(c);}
+}
+int main(){using namespace recomp;g_guest_base=static_cast<uint8_t*>(mmap(nullptr,1ull<<32,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON|MAP_NORESERVE,-1,0));check(g_guest_base!=MAP_FAILED,"bounded virtual guest arena");
+static unsigned followPolls=0;refrozen::ios::cameraFollowPump.store(+[](Ctx&){++followPolls;});
+static unsigned cheatPolls=0;refrozen::ios::gameCheatPump.store(+[](Ctx&){++cheatPolls;});
+{Ctx c{};c.esp=0x20000;c.ecx=0x3000;c.edx=0x3004;for(unsigned i=0;i<3;++i)wr(c.esp+4+i*4,0x3008+4*i);wr(c.esp,0x12345678);gen::f_6F6C6720(c);check(followPolls==0,"unrelated poll cannot follow camera");check(cheatPolls==0,"unrelated poll cannot dispatch cheats");wr(0x20000,0x6F63166F);c.esp=0x20000;gen::f_6F6C6720(c);check(followPolls==1,"second main poll follows camera");check(cheatPolls==1,"second main poll dispatches cheats");pump();check(followPolls==2,"first main poll follows camera");check(cheatPolls==2,"first main poll dispatches cheats");}
+refrozen::ios::gameCheatPump.store(nullptr);refrozen::ios::cameraFollowPump.store(nullptr);
+refrozen::ios::cameraFollowEnabled.store(true);refrozen::touch::ResetTouchGameQueue();check(!refrozen::ios::cameraFollowEnabled.load(),"queue reset disarms follow");
+refrozen::touch::ResetTouchGameQueue();enqueue(41);pump();dispatch();check(gen::seen==41,"exact dequeued native source reaches dispatcher");dispatch();check(!gen::seen,"dispatch consumes source once");
+enqueue(0);pump();dispatch();check(!gen::seen,"unknown physical record masks source");
+enqueue(42);pump();dispatch(0x4000);check(!gen::seen,"copied output cannot inherit source");
+enqueue(43);pump();dispatch(0x3004,0x2100c);check(!gen::seen,"different stack activation cannot inherit source");
+enqueue(44);gen::edit=true;pump();gen::edit=false;dispatch();check(!gen::seen,"edited pump output retires source");
+enqueue(45);gen::synthetic=true;pump();gen::synthetic=false;dispatch();check(!gen::seen,"synthetic pump result has no dequeued source");pump();dispatch();check(gen::seen==45,"synthetic result does not consume queued record");
+enqueue(46);pump();gen::throwing=true;try{dispatch();}catch(const std::runtime_error&){}gen::throwing=false;check(!hle::CurrentNativeTouchToken(),"dispatcher unwind clears scope");dispatch();check(!gen::seen,"unwound dispatch cannot replay source");
+enqueue(47);gen::throwing=true;try{pump();}catch(const GuestResume&){}gen::throwing=false;dispatch();check(!gen::seen,"pump unwind retires pending record");pump();dispatch();check(gen::seen==47,"pump unwind before dequeue preserves queued record");
+enqueue(48);pump();std::thread worker([]{thread.tid=2;dispatch();check(!gen::seen,"other guest thread has no pending dispatch");});worker.join();dispatch();check(gen::seen==48,"other thread cannot steal pending record");
+enqueue(49);pump();thread.tid=2;dispatch();check(!gen::seen,"guest thread switch on same host thread cannot steal source");thread.tid=1;
+enqueue(50);gen::nestedThrow=true;try{pump();}catch(const GuestResume&){}dispatch();check(!gen::seen,"outer pump unwind clears nested pending source");
+enqueue(51);wr(0x6FAD1490+((Rd32(0x6FAD148C)+15)&15)*20+16,12345);pump();dispatch();check(gen::seen==51,"original timestamp update preserves identity");
+enqueue(52);wr(0x6FAD1490+((Rd32(0x6FAD148C)+15)&15)*20+4,999);pump();dispatch();check(!gen::seen,"modified queued payload loses identity");
+enqueue(53,4);pump();dispatch();check(!gen::seen,"noncandidate event has no identity");
+for(unsigned i=0;i<20;++i)enqueue(100+i);for(unsigned i=5;i<20;++i){pump();dispatch();check(gen::seen==100+i,"overflow preserves only original surviving slots");}
+enqueue(54);pump();{hle::NativeTouchCallbackScope outer(999);dispatch(0x4000);check(!gen::seen,"unknown dispatch masks outer callback");check(hle::CurrentNativeTouchToken()==999,"unknown dispatch restores outer callback");}
+enqueue(55);pump();refrozen::touch::ResetTouchGameQueue();dispatch();check(!gen::seen,"reset retires live pending record");
+refrozen::touch::ResetTouchGameQueue();dispatch();check(!gen::seen,"explicit process reset retires pending record");
+check(munmap(g_guest_base,1ull<<32)==0,"guest arena released");return 0;}

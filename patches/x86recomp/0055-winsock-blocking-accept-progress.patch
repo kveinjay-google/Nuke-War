@@ -1,0 +1,56 @@
+diff --git a/src/runtime/hle/shell_net.cpp b/src/runtime/hle/shell_net.cpp
+--- a/src/runtime/hle/shell_net.cpp
++++ b/src/runtime/hle/shell_net.cpp
+@@ -417,19 +417,39 @@
+   auto s = LanGet(Arg(c, 0)); if (!s) return kSocketError;
+   uint32_t p = Arg(c, 1), len = Arg(c, 2);
+   if (p && !LanOutputAddress(p, len)) return kSocketError;
+-  std::lock_guard<std::mutex> lock(s->io_mu);
+-  sockaddr_in a{}; socklen_t n = sizeof(a);
+-  int fd = ::accept(s->fd, reinterpret_cast<sockaddr*>(&a), &n);
+-  if (fd < 0) return WsaFail(WsaErrno(errno));
+-  // Windows accept inherits the listener's blocking mode (Darwin does too;
+-  // Linux does not). Set it explicitly for portable runtime behaviour.
+-  int mode = ::fcntl(s->fd, F_GETFL, 0);
+-  if (mode < 0 || ::fcntl(fd, F_SETFL, mode & O_NONBLOCK) < 0) {
+-    int error = errno; ::close(fd); return WsaFail(WsaErrno(error));
+-  }
+-  uint32_t h = LanAdopt(fd);
+-  if (h != kSocketError && p) LanStoreAddress(p, len, a);
+-  return h;
++  for (;;) {
++    {
++      std::lock_guard<std::mutex> lock(s->io_mu);
++      if (s->closed) return WsaFail(10038);
++      int mode = ::fcntl(s->fd, F_GETFL, 0);
++      if (mode < 0) return WsaFail(WsaErrno(errno));
++      // Never hold io_mu across a blocking host operation: a GQCS waiter
++      // scans all sockets, including listeners unrelated to its own port.
++      if (::fcntl(s->fd, F_SETFL, mode | O_NONBLOCK) < 0) return WsaFail(WsaErrno(errno));
++      sockaddr_in a{}; socklen_t n = sizeof(a);
++      int fd = ::accept(s->fd, reinterpret_cast<sockaddr*>(&a), &n);
++      const int accept_error = errno;
++      if (::fcntl(s->fd, F_SETFL, mode) < 0) {
++        int error = errno; if (fd >= 0) ::close(fd); return WsaFail(WsaErrno(error));
++      }
++      if (fd >= 0) {
++        // Windows inherits the listener's blocking mode; Linux does not.
++        if (::fcntl(fd, F_SETFL, mode & O_NONBLOCK) < 0) {
++          int error = errno; ::close(fd); return WsaFail(WsaErrno(error));
++        }
++        uint32_t h = LanAdopt(fd);
++        if (h != kSocketError && p) LanStoreAddress(p, len, a);
++        return h;
++      }
++      if ((mode & O_NONBLOCK) || (accept_error != EAGAIN && accept_error != EINTR))
++        return WsaFail(WsaErrno(accept_error));
++    }
++    // Preserve blocking semantics without monopolizing transport progress.
++    // The socket lease retains the descriptor; recheck state/mode under the
++    // lock on each iteration. No extra runtime worker is introduced.
++    pollfd ready{s->fd, POLLIN, 0};
++    if (::poll(&ready, 1, 10) < 0 && errno != EINTR) return WsaFail(WsaErrno(errno));
++  }
+ }
+ 
+ // mswsock's real asynchronous accept, sharing the existing guest waiter pump.

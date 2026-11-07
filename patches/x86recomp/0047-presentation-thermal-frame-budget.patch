@@ -1,0 +1,47 @@
+diff --git a/src/runtime/hle/present.cpp b/src/runtime/hle/present.cpp
+index 683c005..cf89077 100644
+--- a/src/runtime/hle/present.cpp
++++ b/src/runtime/hle/present.cpp
+@@ -5,6 +5,8 @@
+ #include <SDL3/SDL.h>
+ 
+ #include <algorithm>
++#include <atomic>
++#include "runtime/pacing.h"
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -21,6 +23,7 @@ namespace recomp::hle {
+ 
+ namespace {
+ 
++std::atomic<int> g_max_fps{0};
+ std::string g_shot_name;  // RequestShot's pending name (main thread only)
+ 
+ void SaveShot(gfx::Device& dev, int w, int h, const char* name) {
+@@ -41,7 +44,12 @@ void RequestShot(const std::string& name) { g_shot_name = name; }
+ // Dev aid: <ID>_SHOT_EVERY=N saves every Nth presented frame (from frame
+ // <ID>_SHOT_FROM on) as $<ID>_SHOT_DIR/frame_NNNNN.bmp (default dir: current
+ // directory); RequestShot names the next one.
++void SetPresentationMaxFPS(int fps) {
++  g_max_fps.store(std::clamp(fps,0,120),std::memory_order_relaxed);
++}
+ void PresentFrame(gfx::Device& dev, int w, int h) {
++  static thread_local FramePacer pacer;
++  pacer.Wait(g_max_fps.load(std::memory_order_relaxed));
+   static const int every = [] {
+     const char* e = Env("SHOT_EVERY");
+     return e ? std::atoi(e) : 0;
+diff --git a/src/runtime/hle/present.h b/src/runtime/hle/present.h
+index c531791..abfe6cf 100644
+--- a/src/runtime/hle/present.h
++++ b/src/runtime/hle/present.h
+@@ -12,6 +12,8 @@
+ 
+ namespace recomp::hle {
+ 
++// Zero restores uncapped presentation. Positive values are bounded to 120.
++void SetPresentationMaxFPS(int fps);
+ void PresentFrame(gfx::Device& dev, int w, int h);
+ // Saves the next presented frame as $<ID>_SHOT_DIR/<name>.bmp (main thread).
+ void RequestShot(const std::string& name);

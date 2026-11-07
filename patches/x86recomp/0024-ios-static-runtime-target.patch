@@ -1,0 +1,265 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -9,6 +9,19 @@
+ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+ 
+ include(FetchContent)
++
++# Host generators and target runtime use independent configure trees.
++option(RECOMP_BUILD_HOST_TOOLS "Build native lifting/shader developer tools" ON)
++option(RECOMP_BUILD_TESTS "Build host runtime tests" ON)
++option(RECOMP_FAULTABLE_MEMORY "Experimental compiler-visible ARM64 guest memory boundary" OFF)
++set(RECOMP_LIBRARY_TYPE "SHARED" CACHE STRING "Runtime library kind: SHARED or STATIC")
++set_property(CACHE RECOMP_LIBRARY_TYPE PROPERTY STRINGS SHARED STATIC)
++if(NOT RECOMP_LIBRARY_TYPE MATCHES "^(SHARED|STATIC)$")
++  message(FATAL_ERROR "RECOMP_LIBRARY_TYPE must be SHARED or STATIC")
++endif()
++if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND RECOMP_BUILD_HOST_TOOLS)
++  message(FATAL_ERROR "Build host tools in a separate Mac configure tree")
++endif()
+ 
+ find_package(SDL3 REQUIRED CONFIG)
+ find_package(Threads REQUIRED)
+@@ -16,6 +29,26 @@
+ # ffmpeg (LGPL, linked dynamically): MP3 for Miles streams, Bink movies.
+ pkg_check_modules(FFMPEG IMPORTED_TARGET
+   libavformat libavcodec libavutil libswscale)
++# Preserve repeated framework switches as indivisible options. CMake otherwise
++# de-duplicates -framework and treats subsequent framework names as files.
++if(APPLE AND FFMPEG_FOUND)
++  set(_ffmpeg_options "")
++  set(_framework_next OFF)
++  foreach(_option IN LISTS FFMPEG_LDFLAGS_OTHER)
++    if(_framework_next)
++      list(APPEND _ffmpeg_options "SHELL:-framework ${_option}")
++      set(_framework_next OFF)
++    elseif(_option STREQUAL "-framework")
++      set(_framework_next ON)
++    else()
++      list(APPEND _ffmpeg_options "${_option}")
++    endif()
++  endforeach()
++  if(_framework_next)
++    message(FATAL_ERROR "Incomplete FFmpeg framework option")
++  endif()
++  set_property(TARGET PkgConfig::FFMPEG PROPERTY INTERFACE_LINK_OPTIONS "${_ffmpeg_options}")
++endif()
+ if(APPLE)
+   set(_llvm_default "/opt/homebrew/opt/llvm@22")  # Homebrew
+ else()
+@@ -54,7 +87,7 @@
+ 
+ # Guest address space + PE mapping, and logging (runtime/log.h). Shared by
+ # the runtime, the x87 model and the lifter.
+-add_library(recomp_image SHARED
++add_library(recomp_image ${RECOMP_LIBRARY_TYPE}
+   src/runtime/guest_memory.cpp
+   src/runtime/pe_image.cpp
+   src/runtime/log.cpp)
+@@ -63,7 +96,7 @@
+ 
+ # --- x87 and SSE models (SoftFloat 3e) ---------------------------------
+ include(cmake/softfloat.cmake)  # defines target `softfloat`
+-add_library(recomp_x87 SHARED src/runtime/x87.cpp src/runtime/sse.cpp)
++add_library(recomp_x87 ${RECOMP_LIBRARY_TYPE} src/runtime/x87.cpp src/runtime/sse.cpp)
+ target_include_directories(recomp_x87 PUBLIC src)
+ target_compile_features(recomp_x87 PUBLIC cxx_std_20)
+ target_link_libraries(recomp_x87 PRIVATE softfloat recomp_image)
+@@ -79,11 +112,13 @@
+ # ----------------------------------------------------------------------
+ 
+ # Lifter (build-time tool): x86-32 machine code -> C++.
+-add_subdirectory(tools/lifter)
++if(RECOMP_BUILD_HOST_TOOLS)
++  add_subdirectory(tools/lifter)
++endif()
+ 
+ # Runtime core and the Win32 HLE. HLE handlers register themselves from
+ # static initialisers, which run when their library is loaded.
+-add_library(recomp_runtime SHARED
++add_library(recomp_runtime ${RECOMP_LIBRARY_TYPE}
+   src/runtime/dispatch.cpp
+   src/runtime/pacing.cpp
+   src/runtime/platform.cpp
+@@ -112,9 +147,20 @@
+   enable_language(ASM)
+   target_sources(recomp_runtime PRIVATE src/runtime/stack_ios.S)
+ endif()
++if(RECOMP_FAULTABLE_MEMORY)
++  if(NOT APPLE OR NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
++    message(FATAL_ERROR "RECOMP_FAULTABLE_MEMORY currently requires Apple arm64")
++  endif()
++  enable_language(ASM)
++  target_sources(recomp_runtime PRIVATE src/runtime/faultable_copy_arm64.S)
++  target_compile_definitions(recomp_runtime PUBLIC RECOMP_FAULTABLE_MEMORY=1)
++endif()
+ target_link_libraries(recomp_runtime PUBLIC recomp_image recomp_x87
+                       SDL3::SDL3 Threads::Threads
+                       PRIVATE recomp_gfx)  # presentation (hle/present.cpp)
++if(APPLE)
++  target_link_libraries(recomp_runtime PRIVATE iconv)
++endif()
+ # Every indirect call and return of the game goes through Dispatch:
+ # optimised in every build type (at -O0 its image lookup was a third of
+ # the main thread while a large map loaded). The stall recorder, when on,
+@@ -137,7 +183,7 @@
+ if(FFMPEG_FOUND)
+   # The software mixer, its sources, the EAX model and the reverb; no HLE
+   # in it (it logs through the runtime's WarnF).
+-  add_library(recomp_audio SHARED
++  add_library(recomp_audio ${RECOMP_LIBRARY_TYPE}
+     src/runtime/audio/source.cpp
+     src/runtime/audio/mixer.cpp
+     src/runtime/audio/reverb.cpp
+@@ -159,21 +205,21 @@
+     PROPERTIES COMPILE_OPTIONS "-O2;-ffp-contract=off")
+ 
+   # Miles Sound System (mss32) on the software mixer.
+-  add_library(recomp_mss32 SHARED src/runtime/hle/mss32.cpp)
++  add_library(recomp_mss32 ${RECOMP_LIBRARY_TYPE} src/runtime/hle/mss32.cpp)
+   target_link_libraries(recomp_mss32 PUBLIC recomp_runtime recomp_audio)
+ 
+   # DirectSound 8 (dsound) on the same software mixer.
+-  add_library(recomp_dsound SHARED src/runtime/hle/dsound.cpp)
++  add_library(recomp_dsound ${RECOMP_LIBRARY_TYPE} src/runtime/hle/dsound.cpp)
+   target_link_libraries(recomp_dsound PUBLIC recomp_runtime recomp_audio)
+ 
+   # Bink video (binkw32) on ffmpeg; audio through the Miles mixer.
+-  add_library(recomp_bink SHARED src/runtime/hle/binkw32.cpp)
++  add_library(recomp_bink ${RECOMP_LIBRARY_TYPE} src/runtime/hle/binkw32.cpp)
+   target_link_libraries(recomp_bink PUBLIC recomp_mss32)
+ endif()
+ 
+ # HLSL (D3DX 9's dialect) to GLSL (runtime/hlsl/hlsl.h); no HLE in it,
+ # also used by the recomp_hlslc dev tool.
+-add_library(recomp_hlsl SHARED
++add_library(recomp_hlsl ${RECOMP_LIBRARY_TYPE}
+   src/runtime/hlsl/preprocess.cpp
+   src/runtime/hlsl/parse.cpp
+   src/runtime/hlsl/check.cpp
+@@ -182,14 +228,16 @@
+   src/runtime/hlsl/bytecode.cpp)
+ target_include_directories(recomp_hlsl PUBLIC src)
+ target_compile_features(recomp_hlsl PUBLIC cxx_std_20)
+-add_subdirectory(tools/hlslc)
++if(RECOMP_BUILD_HOST_TOOLS)
++  add_subdirectory(tools/hlslc)
++endif()
+ 
+ # gfx::Device and its backends; no HLE in it, shared by the graphics API
+ # modules below. Backends:
+ # - SDL_GPU (gfx/gpu_device.cpp): always; Vulkan, or Metal on macOS;
+ # - d3d9 through dxvk-native (gfx/d3d9_device.cpp): when DXVK_NATIVE_DIR
+ #   is set (Linux), with RECOMP_HAVE_D3D9 defined for the runtime too.
+-add_library(recomp_gfx SHARED
++add_library(recomp_gfx ${RECOMP_LIBRARY_TYPE}
+   src/runtime/gfx/format.cpp
+   src/runtime/gfx/device.cpp
+   src/runtime/gfx/gpu_device.cpp
+@@ -216,6 +264,10 @@
+ if(APPLE)
+   find_program(RECOMP_SPIRV_CROSS spirv-cross REQUIRED)
+ endif()
++set(_msl_platform_args "")
++if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
++  list(APPEND _msl_platform_args --msl-ios)
++endif()
+ set(_shader_dir "${CMAKE_CURRENT_BINARY_DIR}/gfx_shaders")
+ set(_shader_name_vert kFfVert)
+ set(_shader_name_frag kFfFrag)
+@@ -228,7 +280,7 @@
+       COMMAND "${CMAKE_COMMAND}" -E make_directory "${_shader_dir}"
+       COMMAND "${RECOMP_GLSLANG}" -V --quiet -DMETAL
+               -o "${_shader_dir}/ff_${_stage}.spv" "${_src}"
+-      COMMAND "${RECOMP_SPIRV_CROSS}" --msl --msl-version 20100
++      COMMAND "${RECOMP_SPIRV_CROSS}" --msl --msl-version 20100 ${_msl_platform_args}
+               --msl-decoration-binding --msl-no-clip-distance-user-varying
+               "${_shader_dir}/ff_${_stage}.spv" --output "${_shader_dir}/ff_${_stage}.metal"
+       COMMAND "${CMAKE_COMMAND}" -DIN=${_shader_dir}/ff_${_stage}.metal -DOUT=${_out}
+@@ -264,21 +316,21 @@
+ endif()
+ 
+ # DirectDraw 7 / Direct3D 7 over gfx::Device.
+-add_library(recomp_d3d7 SHARED
++add_library(recomp_d3d7 ${RECOMP_LIBRARY_TYPE}
+   src/runtime/hle/ddraw.cpp
+   src/runtime/hle/d3d7.cpp)
+ target_link_libraries(recomp_d3d7 PUBLIC recomp_runtime recomp_gfx)
+ 
+ # XInput 1.3 on SDL gamepads.
+-add_library(recomp_xinput SHARED src/runtime/hle/xinput.cpp)
++add_library(recomp_xinput ${RECOMP_LIBRARY_TYPE} src/runtime/hle/xinput.cpp)
+ target_link_libraries(recomp_xinput PUBLIC recomp_runtime)
+ 
+ # DirectInput 8 (keyboard and mouse) on the event pump's raw input.
+-add_library(recomp_dinput8 SHARED src/runtime/hle/dinput8.cpp)
++add_library(recomp_dinput8 ${RECOMP_LIBRARY_TYPE} src/runtime/hle/dinput8.cpp)
+ target_link_libraries(recomp_dinput8 PUBLIC recomp_runtime)
+ 
+ # Direct3D 9 and D3DX 9 over gfx::Device.
+-add_library(recomp_d3d9 SHARED src/runtime/hle/d3d9.cpp src/runtime/hle/d3d9_draw.cpp
++add_library(recomp_d3d9 ${RECOMP_LIBRARY_TYPE} src/runtime/hle/d3d9.cpp src/runtime/hle/d3d9_draw.cpp
+   src/runtime/hle/d3d9_resource.cpp src/runtime/hle/d3dx9.cpp)
+ target_link_libraries(recomp_d3d9 PUBLIC recomp_runtime recomp_gfx recomp_hlsl)
+ # D3DX's maths rounds like the original only without contraction into FMA.
+@@ -286,7 +338,7 @@
+   PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+ 
+ # OpenGL 1.x (opengl32, wgl, gdi32 pixel formats) over gfx::Device.
+-add_library(recomp_opengl SHARED
++add_library(recomp_opengl ${RECOMP_LIBRARY_TYPE}
+   src/runtime/gl/context.cpp
+   src/runtime/hle/opengl32.cpp)
+ target_link_libraries(recomp_opengl PUBLIC recomp_runtime recomp_gfx)
+@@ -295,7 +347,7 @@
+   PROPERTIES COMPILE_OPTIONS "-O2")
+ 
+ # dbghelp (UnDecorateSymbolName) on LLVM's Microsoft demangler.
+-add_library(recomp_dbghelp SHARED src/runtime/hle/dbghelp.cpp)
++add_library(recomp_dbghelp ${RECOMP_LIBRARY_TYPE} src/runtime/hle/dbghelp.cpp)
+ find_library(RECOMP_LLVM_DEMANGLE libLLVMDemangle.a
+   PATHS "${RECOMP_LLVM_ROOT}/lib64" "${RECOMP_LLVM_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
+ target_link_libraries(recomp_dbghelp PUBLIC recomp_runtime "${RECOMP_LLVM_DEMANGLE}")
+@@ -315,6 +367,9 @@
+   add_library(${target} OBJECT ${_gen} "${RECOMP_ROOT}/src/runtime/lifted_table.cpp")
+   target_include_directories(${target} PRIVATE "${RECOMP_ROOT}/src")
+   target_compile_features(${target} PRIVATE cxx_std_20)
++  if(RECOMP_FAULTABLE_MEMORY)
++    target_compile_definitions(${target} PRIVATE RECOMP_FAULTABLE_MEMORY=1)
++  endif()
+   # -fnon-call-exceptions: guest access violations are raised from the
+   # SIGSEGV handler and may unwind (GuestResume) out of the faulting frame.
+   target_compile_options(${target} PRIVATE -O2 -g0 -fno-strict-aliasing
+@@ -447,8 +502,10 @@
+ if(PROJECT_IS_TOP_LEVEL)
+   enable_testing()
+ endif()
+-add_subdirectory(tests)
++if(RECOMP_BUILD_TESTS)
++  add_subdirectory(tests)
++endif()
+ # Dev tool: renders the EAX capture cases with recomp_audio (eax_render).
+-if(PROJECT_IS_TOP_LEVEL AND FFMPEG_FOUND)
++if(PROJECT_IS_TOP_LEVEL AND FFMPEG_FOUND AND RECOMP_BUILD_HOST_TOOLS)
+   add_subdirectory(tools/eax_capture)
+ endif()
+--- a/src/runtime/gfx/shader_compile.cpp
++++ b/src/runtime/gfx/shader_compile.cpp
+@@ -8,6 +8,7 @@
+ 
+ #if defined(__APPLE__)
+ #include <spirv_cross/spirv_msl.hpp>
++#include <TargetConditionals.h>
+ #endif
+ 
+ namespace recomp::gfx {
+@@ -45,6 +46,9 @@
+     spirv_cross::CompilerMSL c(spirv);
+     spirv_cross::CompilerMSL::Options o = c.get_msl_options();
+     o.set_msl_version(2, 1);
++#if TARGET_OS_IPHONE
++    o.platform = spirv_cross::CompilerMSL::Options::iOS;
++#endif
+     o.enable_decoration_binding = true;
+     o.enable_clip_distance_user_varying = false;
+     c.set_msl_options(o);

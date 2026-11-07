@@ -1,0 +1,66 @@
+--- a/src/runtime/faultable_atomic.h
++++ b/src/runtime/faultable_atomic.h
+@@ -1,8 +1,13 @@
+ #pragma once
+ #include <cstdint>
++#include <cstddef>
+ 
+ namespace recomp::lift {
+ #if defined(RECOMP_FAULTABLE_MEMORY)
++// Synchronous validation for the existing unaligned fallback. This does not
++// establish cross-page atomicity or synchronization with concurrent VM changes.
++void EnsureUnalignedAtomicAccess(const void* pointer, size_t bytes);
++
+ // Opaque potentially-throwing assembly calls preserve EH edges under LTO.
+ // Load is the initial read of a guest RMW, not an ordinary guest read.
+ extern "C" uint32_t rf_atomic_rmw_load32(const uint32_t*);
+@@ -23,6 +28,8 @@
+     if constexpr (sizeof(T) == 4) return rf_atomic_rmw_load32(reinterpret_cast<const uint32_t*>(pointer));
+     if constexpr (sizeof(T) == 8) return rf_atomic_rmw_load64(reinterpret_cast<const uint64_t*>(pointer));
+   }
++  if constexpr (sizeof(T) == 4 || sizeof(T) == 8)
++    EnsureUnalignedAtomicAccess(pointer, sizeof(T));
+ #endif
+   // Preserve the existing builtin path for unaligned/other-width operands.
+   // Its EH/alignment behavior remains explicitly unaccepted.
+@@ -35,6 +42,8 @@
+     if constexpr (sizeof(T) == 4) return rf_atomic_exchange32(reinterpret_cast<uint32_t*>(pointer), desired);
+     if constexpr (sizeof(T) == 8) return rf_atomic_exchange64(reinterpret_cast<uint64_t*>(pointer), desired);
+   }
++  if constexpr (sizeof(T) == 4 || sizeof(T) == 8)
++    EnsureUnalignedAtomicAccess(pointer, sizeof(T));
+ #endif
+   return __atomic_exchange_n(pointer, desired, __ATOMIC_SEQ_CST);
+ }
+@@ -55,6 +64,8 @@
+     expected = seen;
+     return success;
+   }
++  if constexpr (sizeof(T) == 4 || sizeof(T) == 8)
++    EnsureUnalignedAtomicAccess(pointer, sizeof(T));
+ #endif
+   return __atomic_compare_exchange_n(pointer, &expected, desired, false,
+                                      __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+--- a/src/runtime/hle/hle.cpp
++++ b/src/runtime/hle/hle.cpp
+@@ -270,3 +270,20 @@
+ }
+ 
+ }  // namespace recomp::hle
++
++namespace recomp::lift {
++
++// Invoked outside host locks before an unaligned generated RMW. Preserve the
++// existing atomic algorithm; this boundary only supplies synchronous guest AVs.
++void EnsureUnalignedAtomicAccess(const void* pointer, size_t bytes) {
++  const uintptr_t base = reinterpret_cast<uintptr_t>(g_proc->mem.base());
++  const uintptr_t host = reinterpret_cast<uintptr_t>(pointer);
++  if ((bytes != 4 && bytes != 8) || host < base ||
++      uint64_t(host - base) >= GuestMemory::kSize ||
++      uint64_t(host - base) + bytes > GuestMemory::kSize)
++    FatalF("Unaligned atomic operand outside guest reservation");
++  hle::EnsureReadWriteAccess(CurrentThread()->ctx, uint32_t(host - base),
++                           uint32_t(bytes), "Unaligned atomic");
++}
++
++}  // namespace recomp::lift

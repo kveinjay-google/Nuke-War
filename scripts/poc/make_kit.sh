@@ -19,7 +19,7 @@ for h in ctx lifted simd64 sse x87; do cp "$X86/src/runtime/$h.h" "$KIT/include/
 cp "$X86/src/runtime/lifted_table.cpp" "$KIT/src/"
 cp -R "$ROOT/config/symbols" "$ROOT"/config/*.manifest "$ROOT/config/jumptable_corrections.tsv" "$KIT/config/"
 cp "$X86/tools/pe_symbols.py" "$ROOT/scripts/jumptable_corrections.py" "$ROOT/scripts/native_install.py" \
-  "$ROOT/scripts/font_keydata.py" "$KIT/scripts/"
+  "$ROOT/scripts/font_keydata.py" "$ROOT/scripts/host_stormlib.py" "$KIT/scripts/"
 sed -n 's/^REFROZEN_MODULE_STAMP:STRING=//p' "$BUILD/CMakeCache.txt" > "$KIT/stamp.txt"
 cp "$ROOT/scripts/poc/build_module.sh" "$KIT/scripts/"
 # The setup window's identity: the site's typefaces (with their licences) and the app icon.

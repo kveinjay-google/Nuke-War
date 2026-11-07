@@ -1,0 +1,12 @@
+diff --git a/src/runtime/hle/kernel32.cpp b/src/runtime/hle/kernel32.cpp
+--- a/src/runtime/hle/kernel32.cpp
++++ b/src/runtime/hle/kernel32.cpp
+@@ -1140,6 +1140,8 @@ HLE("kernel32.dll", LCMapStringA, 6) {
+ 
+ HLE("kernel32.dll", GetUserDefaultLCID, 0) { return 0x0409; }
+ HLE("kernel32.dll", GetUserDefaultLangID, 0) { return 0x0409; }
++// MSDN: returns system default UI LANGID; the modeled system locale is en-US.
++HLE("kernel32.dll", GetSystemDefaultUILanguage, 0) { return 0x0409; }
+ HLE("kernel32.dll", GetSystemDefaultLangID, 0) { return 0x0409; }  // en-US system, as the user's
+ HLE("kernel32.dll", IsValidLocale, 2) { return Arg(c, 0) == 0x0409 ? 1 : 0; }
+ 

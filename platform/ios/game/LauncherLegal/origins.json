@@ -1,0 +1,117 @@
+[
+  {
+    "file": "refrozen-1.txt",
+    "source": "COPYING",
+    "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+  },
+  {
+    "file": "refrozen-2.txt",
+    "source": "NOTICE",
+    "sha256": "9c22a23d162fd7716df5adb62e70240ee5a9d5ee7795002ba45f413c68628f07"
+  },
+  {
+    "file": "x86recomp-1.txt",
+    "source": "tools/x86recomp/LICENSE",
+    "sha256": "491e32a380a9f9f38af26c0144ff28fdfae47273b3c76cab860173ef0c7c0367"
+  },
+  {
+    "file": "sdl-1.txt",
+    "source": "tools/ios-media/.sources/SDL3-3.4.18/LICENSE.txt",
+    "sha256": "1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd"
+  },
+  {
+    "file": "sdl-2.txt",
+    "source": "tools/ios-media/.sources/SDL3-3.4.18/src/hidapi/LICENSE.txt",
+    "sha256": "7d3b087c34f35d4d538e3bcddd1ff8f66e92f9ef336881999482800ddf840913"
+  },
+  {
+    "file": "sdl-3.txt",
+    "source": "tools/ios-media/.sources/SDL3-3.4.18/src/hidapi/LICENSE-bsd.txt",
+    "sha256": "30eb1bef29b46f8ba7ab8b416035dbd93cb034a45481dd97815b944284582cd2"
+  },
+  {
+    "file": "sdl-4.txt",
+    "source": "tools/ios-media/.sources/SDL3-3.4.18/src/hidapi/LICENSE-orig.txt",
+    "sha256": "fb5436aa63d1b71a8dfbf74ecaf1a5b4e1ec4df7f80074d11fec99284f69ca5f"
+  },
+  {
+    "file": "sdl-5.txt",
+    "source": "tools/ios-media/.sources/SDL3-3.4.18/src/video/yuv2rgb/LICENSE",
+    "sha256": "f7d74004cc75778cae46c5f0139f244d67c07ef64cf51937e8272352197dcb18"
+  },
+  {
+    "file": "ffmpeg-1.txt",
+    "source": "tools/ios-media/.sources/ffmpeg-8.1.1/LICENSE.md",
+    "sha256": "2e1d16c72fd74e12063776371da757322f8b77589386532f4fd8634bde7de1af"
+  },
+  {
+    "file": "ffmpeg-2.txt",
+    "source": "tools/ios-media/.sources/ffmpeg-8.1.1/COPYING.LGPLv2.1",
+    "sha256": "246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30"
+  },
+  {
+    "file": "glslang-1.txt",
+    "source": "tools/ios-graphics/.sources/glslang/LICENSE.txt",
+    "sha256": "17e70c676e1521ff3e4686f04a2053d93a7e28a33be8de7ec37ab0ff72feb677"
+  },
+  {
+    "file": "spirvtools-1.txt",
+    "source": "tools/ios-graphics/.sources/tools/LICENSE",
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  },
+  {
+    "file": "spirvheaders-1.txt",
+    "source": "tools/ios-graphics/.sources/headers/LICENSE",
+    "sha256": "ea43b1de38a6f90c488800d66dec1ed671e68cda530266bc96951fb5b6307613"
+  },
+  {
+    "file": "spirvcross-1.txt",
+    "source": "tools/ios-graphics/.sources/cross/LICENSE",
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  },
+  {
+    "file": "spirvcross-2.txt",
+    "source": "tools/ios-graphics/.sources/cross/LICENSES/Apache-2.0.txt",
+    "sha256": "44b0a56e80b41a1b0a6bd1292515e806539fd97b30be54c2719e6c763190ab57"
+  },
+  {
+    "file": "spirvcross-3.txt",
+    "source": "tools/ios-graphics/.sources/cross/LICENSES/CC-BY-4.0.txt",
+    "sha256": "b89aeb7c2a164a0576786dd2a8b57f2fb628b23981f0a06bd77e2f99a9befa0f"
+  },
+  {
+    "file": "spirvcross-4.txt",
+    "source": "tools/ios-graphics/.sources/cross/LICENSES/LicenseRef-KhronosFreeUse.txt",
+    "sha256": "fbeaca472f4f70e276dd1106ca5097435967a22ad6c1d8200aef7ad9f70aaf3f"
+  },
+  {
+    "file": "spirvcross-5.txt",
+    "source": "tools/ios-graphics/.sources/cross/LICENSES/MIT.txt",
+    "sha256": "8f25018489d6fe0dec34a352314c38dc146247b7de65735790f4398a92afa84b"
+  },
+  {
+    "file": "softfloat-1.txt",
+    "source": "build/macos-baseline/_deps/softfloat-src/COPYING.txt",
+    "sha256": "145ea96b4a4a04a1a7738d2a2bf9e830f861971e69606187b018d9e8fc0b95c7"
+  },
+  {
+    "file": "llvm-1.txt",
+    "source": "tools/ios-llvm/licenses/LLVM/LICENSE.TXT",
+    "sha256": "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee"
+  },
+  {
+    "file": "zydis-1.txt",
+    "source": "build/host-tools/_deps/zydis-src/LICENSE",
+    "sha256": "e5e99718209e94baaf3e9cbf6f64aa3329c9e73c63b1ab47e10f29d81974e6f3"
+  },
+  {
+    "file": "zydis-2.txt",
+    "source": "build/host-tools/_deps/zydis-src/dependencies/zycore/LICENSE",
+    "sha256": "7991ec4481a82c51d196f7440fda34c578aab51f8b9c7023935c6e03b57638bd"
+  },
+  {
+    "file": "stormlib-1.txt",
+    "source": "tools/macos-stormlib/source/StormLib-9.40/LICENSE",
+    "sha256": "50b128e6750ed9d887e7a5748a6021238bb2f3bf34a5dd2768c410d932069e35"
+  }
+]

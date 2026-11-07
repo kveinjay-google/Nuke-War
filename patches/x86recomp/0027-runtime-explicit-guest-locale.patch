@@ -1,0 +1,277 @@
+--- a/src/runtime/hle/kernel32.cpp
++++ b/src/runtime/hle/kernel32.cpp
+@@ -17,6 +17,7 @@
+ #include <vector>
+ 
+ #include "runtime/hle/hle.h"
++#include "runtime/hle/guest_locale.h"
+ #include "runtime/hle/kernel32_state.h"
+ #include "runtime/hle/win32.h"
+ #include "runtime/log.h"
+@@ -1044,52 +1045,46 @@
+ 
+ // ---- code pages and locale -----------------------------------------------
+ 
+-HLE("kernel32.dll", GetACP, 0) { return 1252; }
+-HLE("kernel32.dll", GetOEMCP, 0) { return 437; }
+-HLE("kernel32.dll", IsValidCodePage, 1) {
+-  uint32_t cp = Arg(c, 0);
+-  return cp == 1252 || cp == 437 || cp == 0 ? 1 : 0;
+-}
+-
++HLE("kernel32.dll", GetACP, 0) { return GuestAcp(); }
++HLE("kernel32.dll", GetOEMCP, 0) { return GuestOemCp(); }
++HLE("kernel32.dll", IsValidCodePage, 1) { return GuestEncoding(Arg(c, 0)) ? 1 : 0; }
+ HLE("kernel32.dll", GetCPInfo, 2) {
+-  uint32_t info = Arg(c, 1);
++  uint32_t cp = ResolveGuestCp(Arg(c, 0)), info = Arg(c, 1);
++  if (!GuestEncoding(cp) || !info) { SetLastError(87); return 0; }
+   std::memset(GPtr(info), 0, 20);
+-  Wr32(info, 1);       // MaxCharSize
+-  Wr8(info + 4, '?');  // DefaultChar
+-  return 1;
+-}
+-
++  Wr32(info, cp == 936 ? 2 : cp == 65001 ? 4 : 1);
++  Wr8(info + 4, '?');
++  if (cp == 936) { Wr8(info + 6, 0x81); Wr8(info + 7, 0xfe); }
++  return 1;
++}
+ HLE("kernel32.dll", MultiByteToWideChar, 6) {
+-  uint32_t src = Arg(c, 2), dst = Arg(c, 4);
++  uint32_t src = Arg(c, 2), dst = Arg(c, 4), flags = Arg(c, 1);
+   int32_t n = int32_t(Arg(c, 3)), cap = int32_t(Arg(c, 5));
+-  if (n < 0) n = int32_t(std::strlen(g_proc->mem.ptr<const char>(src)) + 1);
+-  if (!cap) return uint32_t(n);
+-  if (n > cap) {
+-    SetLastError(kErrorInsufficientBuffer);
+-    return 0;
+-  }
+-  for (int32_t i = 0; i < n; i++)
+-    Wr16(dst + 2 * i, Cp1252ToUnicode(g_proc->mem.read<uint8_t>(src + i)));
+-  return uint32_t(n);
+-}
+-
++  if (!src || n == 0 || n < -1 || cap < 0 || (cap && !dst) || !GuestEncoding(Arg(c, 0))) { SetLastError(87); return 0; }
++  if (flags & ~uint32_t(8)) { SetLastError(1004); return 0; }
++  if (n == -1) n = int32_t(std::strlen(g_proc->mem.ptr<const char>(src)) + 1);
++  std::string out;
++  if (!GuestConvert(g_proc->mem.ptr<const char>(src), size_t(n), GuestEncoding(Arg(c, 0)), "UTF-16LE", flags & 8, out)) { SetLastError(1113); return 0; }
++  uint32_t count = uint32_t(out.size() / 2);
++  if (!cap) return count;
++  if (count > uint32_t(cap)) { SetLastError(122); return 0; }
++  std::memcpy(GPtr(dst), out.data(), out.size());
++  return count;
++}
+ HLE("kernel32.dll", WideCharToMultiByte, 8) {
+-  uint32_t src = Arg(c, 2), dst = Arg(c, 4), used_default = Arg(c, 7);
++  uint32_t src = Arg(c, 2), dst = Arg(c, 4), used = Arg(c, 7), flags = Arg(c, 1);
+   int32_t n = int32_t(Arg(c, 3)), cap = int32_t(Arg(c, 5));
+-  if (n < 0) n = int32_t(GWStr(src).size() + 1);
+-  if (used_default) Wr32(used_default, 0);
+-  if (!cap) return uint32_t(n);
+-  if (n > cap) {
+-    SetLastError(kErrorInsufficientBuffer);
+-    return 0;
+-  }
+-  for (int32_t i = 0; i < n; i++) {
+-    bool ok = true;
+-    uint8_t ch = UnicodeToCp1252(Rd16(src + 2 * i), &ok);
+-    if (!ok && used_default) Wr32(used_default, 1);
+-    Wr8(dst + i, ch);
+-  }
+-  return uint32_t(n);
++  if (!src || n == 0 || n < -1 || cap < 0 || (cap && !dst) || !GuestEncoding(Arg(c, 0))) { SetLastError(87); return 0; }
++  if (flags & ~uint32_t(0x480)) { SetLastError(1004); return 0; }
++  if (n == -1) n = int32_t(GWStr(src).size() + 1);
++  bool replaced = false;
++  std::string out;
++  if (!GuestConvert(g_proc->mem.ptr<const char>(src), size_t(n) * 2, "UTF-16LE", GuestEncoding(Arg(c, 0)), flags & 0x80, out, &replaced, Arg(c, 6) ? char(g_proc->mem.read<uint8_t>(Arg(c, 6))) : '?')) { SetLastError(1113); return 0; }
++  if (used) Wr32(used, replaced ? 1 : 0);
++  if (!cap) return uint32_t(out.size());
++  if (out.size() > size_t(cap)) { SetLastError(122); return 0; }
++  std::memcpy(GPtr(dst), out.data(), out.size());
++  return uint32_t(out.size());
+ }
+ 
+ HLE("kernel32.dll", GetStringTypeW, 4) {
+@@ -1138,22 +1133,37 @@
+   return uint32_t(n);
+ }
+ 
+-HLE("kernel32.dll", GetUserDefaultLCID, 0) { return 0x0409; }
+-HLE("kernel32.dll", GetUserDefaultLangID, 0) { return 0x0409; }
+-// MSDN: returns system default UI LANGID; the modeled system locale is en-US.
+-HLE("kernel32.dll", GetSystemDefaultUILanguage, 0) { return 0x0409; }
+-HLE("kernel32.dll", GetSystemDefaultLangID, 0) { return 0x0409; }  // en-US system, as the user's
+-HLE("kernel32.dll", IsValidLocale, 2) { return Arg(c, 0) == 0x0409 ? 1 : 0; }
++HLE("kernel32.dll", GetUserDefaultLCID, 0) { return GuestLangId(); }
++HLE("kernel32.dll", GetUserDefaultLangID, 0) { return GuestLangId(); }
++// All default identities derive from the explicit modeled guest locale.
++HLE("kernel32.dll", GetSystemDefaultUILanguage, 0) { return GuestLangId(); }
++HLE("kernel32.dll", GetSystemDefaultLangID, 0) { return GuestLangId(); }
++HLE("kernel32.dll", IsValidLocale, 2) { return Arg(c, 0) == 0x0409 || Arg(c, 0) == 0x0804 ? 1 : 0; }
+ 
+ HLE("kernel32.dll", EnumSystemLocalesA, 2) {
+   uint32_t buf = HeapAllocProcess(16, true);
+-  PutStr(buf, "00000409");
++  PutStr(buf, GuestChineseLocale() ? "00000804" : "00000409");
+   CallGuest(c, Arg(c, 0), {buf});
+   g_process_heap->Free(buf);
+   return 1;
+ }
+ 
+-std::string LocaleString(uint32_t type) {
++std::string LocaleString(uint32_t type, bool chinese) {
++  if (chinese) switch (type & 0xffff) {
++    case 1: case 9: return "0804";
++    case 2: return "Chinese (Simplified, PRC)";
++    case 3: return "CHS";
++    case 4: return "中文(简体)";
++    case 5: case 10: return "86";
++    case 6: case 0x1002: return "China";
++    case 7: return "CHN";
++    case 0xb: case 0x1004: return "936";
++    case 0x14: return "¥";
++    case 0x59: return "zh";
++    case 0x5a: return "CN";
++    case 0x1001: return "Chinese";
++  }
++
+   switch (type & 0xFFFF) {
+     case 0x0001: return "0409";            // LOCALE_ILANGUAGE
+     case 0x0002: return "English (United States)";
+@@ -1189,14 +1199,24 @@
+ 
+ // GetLocaleInfoA/W(lcid, type, buf, cap).
+ uint32_t LocaleInfo(Ctx& c, bool wide) {
+-  std::string s = LocaleString(Arg(c, 1));
++  uint32_t locale = Arg(c, 0);
++  if (locale == 0 || locale == 0x400 || locale == 0x800) locale = GuestLangId();
++  if (locale != 0x409 && locale != 0x804) { SetLastError(87); return 0; }
++  std::string s = LocaleString(Arg(c, 1), locale == 0x804);
+   if (s.empty() && (Arg(c, 1) & 0xFFFF) != 0x0050) {
+     WarnF("GetLocaleInfo%c(%X, %X): unknown type\n", wide ? 'W' : 'A', Arg(c, 0),
+           Arg(c, 1));
+     SetLastError(kErrorInvalidParameter);
+     return 0;
+   }
+-  return PutCounted(Arg(c, 2), Arg(c, 3), s, wide);
++  std::string encoded;
++  s.push_back(0);
++  if (!GuestConvert(s.data(), s.size(), "UTF-8", wide ? "UTF-16LE" : GuestEncoding(0), false, encoded)) return 0;
++  uint32_t count = uint32_t(encoded.size() / (wide ? 2 : 1));
++  if (!Arg(c, 3)) return count;
++  if (Arg(c, 3) < count) { SetLastError(122); return 0; }
++  std::memcpy(GPtr(Arg(c, 2)), encoded.data(), encoded.size());
++  return count;
+ }
+ 
+ HLE("kernel32.dll", GetLocaleInfoA, 4) { return LocaleInfo(c, false); }
+--- a/src/runtime/hle/user32_input.cpp
++++ b/src/runtime/hle/user32_input.cpp
+@@ -13,6 +13,7 @@
+ #include <vector>
+ 
+ #include "runtime/hle/hle.h"
++#include "runtime/hle/guest_locale.h"
+ #include "runtime/hle/input_state.h"
+ #include "runtime/hle/kernel32_state.h"
+ #include "runtime/hle/user32_window.h"
+@@ -382,7 +383,10 @@
+   }
+   // MB_DEFBUTTON2..4 pick a later button.
+   size_t def = std::min<size_t>((type >> 8) & 0xF, buttons.size() - 1);
+-  std::fprintf(stderr, "MessageBox: %s: %s\n", caption.c_str(), text.c_str());
++  std::string title_utf8, text_utf8;
++  GuestConvert(caption.data(), caption.size(), GuestEncoding(0), "UTF-8", false, title_utf8);
++  GuestConvert(text.data(), text.size(), GuestEncoding(0), "UTF-8", false, text_utf8);
++  std::fprintf(stderr, "MessageBox: %s: %s\n", title_utf8.c_str(), text_utf8.c_str());
+   if (Background()) {
+     std::fprintf(stderr, "MessageBox: answered \"%s\" (background run)\n",
+                  buttons[def].label);
+@@ -407,7 +411,6 @@
+   SDL_MessageBoxData data{};
+   data.flags = flags;
+   data.window = owner ? SdlWindowFor(owner) : nullptr;
+-  const std::string title_utf8 = AnsiToUtf8(caption), text_utf8 = AnsiToUtf8(text);
+   data.title = title_utf8.c_str();
+   data.message = text_utf8.c_str();
+   data.numbuttons = int(sdl.size());
+--- /dev/null
++++ b/src/runtime/hle/guest_locale.h
+@@ -0,0 +1,74 @@
++#pragma once
++// Explicit modeled guest locale; no host-locale inference or game-data edits.
++#include <algorithm>
++#include <cstdint>
++#include <cerrno>
++#include <cstring>
++#include <iconv.h>
++#include <limits>
++#include <string>
++#include "runtime/runtime.h"
++#include "runtime/log.h"
++
++namespace recomp {
++inline bool GuestChineseLocale() {
++  const char* locale = Env("GUEST_LOCALE");
++  if (!locale || !*locale || std::strcmp(locale, "en-US") == 0) return false;
++  if (std::strcmp(locale, "zh-CN") == 0) return true;
++  FatalF("unsupported guest locale '%s' (supported: en-US, zh-CN)", locale);
++}
++inline uint32_t GuestLangId() { return GuestChineseLocale() ? 0x0804 : 0x0409; }
++inline uint32_t GuestAcp() { return GuestChineseLocale() ? 936 : 1252; }
++inline uint32_t GuestOemCp() { return GuestChineseLocale() ? 936 : 437; }
++inline uint32_t ResolveGuestCp(uint32_t cp) {
++  return cp == 0 ? GuestAcp() : cp == 1 ? GuestOemCp() : cp;
++}
++inline const char* GuestEncoding(uint32_t cp) {
++  switch (ResolveGuestCp(cp)) {
++    case 936: return "CP936";
++    case 65001: return "UTF-8";
++    case 1252: return "WINDOWS-1252";
++    case 437: return "CP437";
++    default: return nullptr;
++  }
++}
++// A single Win32 conversion is bounded independently of caller-supplied lengths.
++// Oversized/invalid inputs fail rather than allocating unbounded host memory.
++inline bool GuestConvert(const char* input, size_t bytes, const char* from,
++                         const char* to, bool strict, std::string& out,
++                         bool* used_default = nullptr, char default_char = '?') {
++  constexpr size_t kMaxConversion = 16u << 20;
++  if (!from || !to || bytes > kMaxConversion) return false;
++  iconv_t codec = iconv_open(to, from);
++  if (codec == iconv_t(-1)) return false;
++  out.resize(bytes * 4 + 8);
++  char* src = const_cast<char*>(input);
++  size_t remain = bytes;
++  char* dst = out.data();
++  size_t space = out.size();
++  bool ok = true;
++  while (remain) {
++    if (iconv(codec, &src, &remain, &dst, &space) != size_t(-1)) continue;
++    if (strict || (errno != EILSEQ && errno != EINVAL)) { ok = false; break; }
++    bool utf16 = std::strcmp(from, "UTF-16LE") == 0;
++    size_t skip = utf16 ? 2 : 1;
++    if (utf16 && remain >= 4) {
++      uint16_t lead = uint8_t(src[0]) | uint16_t(uint8_t(src[1])) << 8;
++      uint16_t tail = uint8_t(src[2]) | uint16_t(uint8_t(src[3])) << 8;
++      if (lead >= 0xd800 && lead <= 0xdbff && tail >= 0xdc00 && tail <= 0xdfff) skip = 4;
++    }
++    skip = std::min(skip, remain);
++    src += skip; remain -= skip;
++    const char* replacement = std::strcmp(to, "UTF-16LE") == 0 ? "\xfd\xff" :
++                              std::strcmp(to, "UTF-8") == 0 ? "\xef\xbf\xbd" : "?";
++    size_t count = std::strcmp(to, "UTF-16LE") == 0 ? 2 : std::strlen(replacement);
++    if (space < count) { ok = false; break; }
++    if (count == 1) *dst = default_char; else std::memcpy(dst, replacement, count);
++    dst += count; space -= count;
++    if (used_default) *used_default = true;
++  }
++  if (ok) out.resize(out.size() - space); else out.clear();
++  iconv_close(codec);
++  return ok;
++}
++}  // namespace recomp

@@ -1,2 +1,34 @@
 # recomp_lift manifest for game.dll (1.26a).
 probe 6F009850 GameMain  # milestone marker (M2): logs "probe: GameMain" when war3.exe calls it
+
+# iOS native-touch provenance: original bodies retained by the fixed lifter.
+# Project wrappers execute the original logic and only observe queue lifetimes.
+replace 6F6C6040
+replace 6F6C60B0
+replace 6F6C6720
+replace 6F631490
+
+# Native tap context and opt-in diagnostics; original world-button/picker bodies retained.
+replace 6F3983E0
+replace 6F397900
+
+# Native worker task completion: observe original validated order serializers.
+# Original packet bodies retained; clear selection only after raw dispatch returns.
+replace 6F2C9890
+replace 6F2C9950
+replace 6F2C9AD0
+
+# Native keyboard observes actual CEditBox click and focus loss.
+replace 6F6159B0
+
+# NewProfileEditBox first empty value.
+replace 6F594CB0
+
+replace 6F615940
+
+# Observe original world camera matrices for model-top touch command placement.
+replace 6F4E6C80
+
+# Observe original world-frame update and render boundaries; bodies retained.
+replace 6F39C090
+replace 6F6081C0

@@ -1,0 +1,425 @@
+diff --git a/src/runtime/hle/kernel32_file.cpp b/src/runtime/hle/kernel32_file.cpp
+--- a/src/runtime/hle/kernel32_file.cpp
++++ b/src/runtime/hle/kernel32_file.cpp
+@@ -52,8 +52,6 @@
+   }
+   int fd = -1;
+   bool overlapped = false;            // FILE_FLAG_OVERLAPPED
+-  std::shared_ptr<KObject> port;      // the completion port it is associated with
+-  uint32_t key = 0;                   // that association's completion key
+ };
+ 
+ struct FindObject : KObject {
+@@ -231,15 +229,17 @@
+     *error = win32::kErrorInvalidHandle;
+     return false;
+   }
+-  auto f = std::dynamic_pointer_cast<FileObject>(o);
+-  if (!f)
+-    FatalF("CreateIoCompletionPort: associating a handle that is not a file is not implemented");
+-  if (f->port) {  // one association per handle
++  if (o->type != KObject::Type::File && o->type != KObject::Type::Socket) {
++    *error = win32::kErrorInvalidHandle;
++    return false;
++  }
++  std::lock_guard<std::mutex> lock(o->io_mu);
++  if (o->completion_port) {  // one association per handle
+     *error = win32::kErrorInvalidParameter;
+     return false;
+   }
+-  f->port = std::move(port);
+-  f->key = key;
++  o->completion_port = std::move(port);
++  o->completion_key = key;
+   return true;
+ }
+ 
+@@ -256,8 +256,16 @@
+ }
+ 
+ bool CloseHandleValue(uint32_t h) {
+-  std::lock_guard<std::mutex> l(g_handles_mu);
+-  return g_handles.erase(h) != 0;
++  std::shared_ptr<KObject> closed;
++  {
++    std::lock_guard<std::mutex> l(g_handles_mu);
++    auto it = g_handles.find(h);
++    if (it == g_handles.end()) return false;
++    closed = std::move(it->second);
++    g_handles.erase(it);
++  }
++  closed->OnHandleClosed();
++  return true;
+ }
+ 
+ namespace hle {
+@@ -415,8 +423,12 @@
+   Wr32(ovl + 4, uint32_t(r));
+   uint32_t event = Rd32(ovl + 16);
+   if (event & ~1u) SignalEventHandle(event & ~1u, false);
+-  if (f->overlapped && f->port && !(event & 1)) {
+-    PostCompletion(f->port.get(), uint32_t(r), f->key, ovl);
++  std::shared_ptr<KObject> port;
++  uint32_t key;
++  { std::lock_guard<std::mutex> lock(f->io_mu);
++    port = f->completion_port; key = f->completion_key; }
++  if (f->overlapped && port && !(event & 1)) {
++    PostCompletion(port.get(), uint32_t(r), key, ovl);
+     SetLastError(kErrorIoPending);
+     return 0;
+   }
+@@ -426,6 +438,8 @@
+ }
+ 
+ HLE("kernel32.dll", ReadFile, 5) {
++  auto object = GetHandle(Arg(c, 0));
++  if (object && object->type == KObject::Type::Socket) return SocketFileIo(c, false);
+   int fd = FdOf(Arg(c, 0));
+   uint32_t buf = Arg(c, 1), n = Arg(c, 2), out = Arg(c, 3);
+   if (fd < 0) {
+@@ -445,6 +459,8 @@
+ }
+ 
+ HLE("kernel32.dll", WriteFile, 5) {
++  auto object = GetHandle(Arg(c, 0));
++  if (object && object->type == KObject::Type::Socket) return SocketFileIo(c, true);
+   int fd = FdOf(Arg(c, 0));
+   uint32_t buf = Arg(c, 1), n = Arg(c, 2), out = Arg(c, 3);
+   if (fd < 0) {
+diff --git a/src/runtime/hle/kernel32_state.h b/src/runtime/hle/kernel32_state.h
+--- a/src/runtime/hle/kernel32_state.h
++++ b/src/runtime/hle/kernel32_state.h
+@@ -6,6 +6,7 @@
+ #include <cstdint>
+ #include <ctime>
+ #include <memory>
++#include <mutex>
+ #include <string>
+ #include <vector>
+ 
+@@ -37,10 +38,16 @@
+ 
+ // Kernel object handles. Values are small multiples of 4, as on Windows.
+ struct KObject {
+-  enum class Type { File, Event, Mutex, Thread, Mapping, Find, StdIo, CompletionPort };
++  enum class Type { File, Event, Mutex, Thread, Mapping, Find, StdIo, CompletionPort, Socket };
+   explicit KObject(Type t) : type(t) {}
+   virtual ~KObject() = default;
++  // Called outside the handle-table lock; socket cancellation may signal an
++  // event or post a packet, both of which can consult other kernel handles.
++  virtual void OnHandleClosed() {}
+   Type type;
++  std::mutex io_mu;
++  std::shared_ptr<KObject> completion_port;
++  uint32_t completion_key = 0;
+ };
+ 
+ uint32_t NewHandle(std::shared_ptr<KObject> obj);
+@@ -49,10 +56,16 @@
+ // for a handle that is not open or is already associated.
+ bool AssociateFileWithPort(uint32_t file, std::shared_ptr<KObject> port, uint32_t key, uint32_t* error);
+ // Queues a completion packet on `port` (a completion port) and wakes waiters.
+-void PostCompletion(KObject* port, uint32_t bytes, uint32_t key, uint32_t overlapped);
++void PostCompletion(KObject* port, uint32_t bytes, uint32_t key, uint32_t overlapped,
++                    uint32_t error = 0, std::shared_ptr<void> lease = {});
+ int FileFd(KObject* o);  // host fd of a File/StdIo object, or -1
+ std::shared_ptr<KObject> GetHandle(uint32_t h);
+ bool CloseHandleValue(uint32_t h);
++struct Ctx;
++namespace hle {
++uint32_t SocketFileIo(Ctx& c, bool write);
++void PumpSocketCompletions(KObject* port);
++}
+ 
+ // Guest path (absolute, e.g. below GameConfig::guest_dir, or relative to
+ // the guest current directory) to a host path, resolving case-insensitively
+@@ -84,6 +97,7 @@
+ // SetEvent (or PulseEvent) on an event handle from host code (WinMM
+ // timers). False if `h` is not an event.
+ bool SignalEventHandle(uint32_t h, bool pulse);
++bool ResetEventHandle(uint32_t h);
+ 
+ // Runs guest function entry(param) on a new detached host thread bound to
+ // guest thread t.
+diff --git a/src/runtime/hle/kernel32_sync.cpp b/src/runtime/hle/kernel32_sync.cpp
+--- a/src/runtime/hle/kernel32_sync.cpp
++++ b/src/runtime/hle/kernel32_sync.cpp
+@@ -161,17 +161,19 @@
+ struct CompletionPort : KObject {
+   CompletionPort() : KObject(Type::CompletionPort) {}
+   struct Packet {
+-    uint32_t bytes, key, overlapped;
++    uint32_t bytes, key, overlapped, error;
++    std::shared_ptr<void> lease;  // keeps bounded socket completion credit
+   };
+   std::deque<Packet> queue;  // under g_wait_mu
+ };
+ 
+ }  // namespace
+ 
+-void PostCompletion(KObject* port, uint32_t bytes, uint32_t key, uint32_t overlapped) {
++void PostCompletion(KObject* port, uint32_t bytes, uint32_t key, uint32_t overlapped,
++                    uint32_t error, std::shared_ptr<void> lease) {
+   {
+     std::lock_guard<std::mutex> l(g_wait_mu);
+-    static_cast<CompletionPort*>(port)->queue.push_back({bytes, key, overlapped});
++    static_cast<CompletionPort*>(port)->queue.push_back({bytes, key, overlapped, error, std::move(lease)});
+   }
+   SignalChanged();
+ }
+@@ -187,6 +189,14 @@
+       e->signalled = true;
+   }
+   SignalChanged();
++  return true;
++}
++
++bool ResetEventHandle(uint32_t h) {
++  auto e = std::dynamic_pointer_cast<EventObject>(GetHandle(h));
++  if (!e) return false;
++  std::lock_guard<std::mutex> l(g_wait_mu);
++  e->signalled = false;
+   return true;
+ }
+ 
+@@ -250,11 +260,7 @@
+ 
+ HLE("kernel32.dll", ResetEvent, 1) {
+   GuestSyncPoint sync;
+-  auto e = std::dynamic_pointer_cast<EventObject>(GetHandle(Arg(c, 0)));
+-  if (!e) return 0;
+-  std::lock_guard<std::mutex> l(g_wait_mu);
+-  e->signalled = false;
+-  return 1;
++  return ResetEventHandle(Arg(c, 0)) ? 1 : 0;
+ }
+ 
+ // ---- mutexes ----------------------------------------------------------------
+@@ -401,21 +407,28 @@
+   auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout);
+   std::unique_lock<std::mutex> l(g_wait_mu);
+   while (port->queue.empty()) {
+-    bool expired = timeout == 0 ||
+-                   (timeout != kInfinite &&
+-                    g_wait_cv.wait_until(l, deadline) == std::cv_status::timeout);
+-    if (timeout == kInfinite) g_wait_cv.wait(l);
+-    if (expired && port->queue.empty()) {
++    // Poll only from an existing game waiter, with no host thread pool. Never
++    // hold g_wait_mu while a socket completion signals an event/posts a packet.
++    l.unlock();
++    PumpSocketCompletions(port.get());
++    l.lock();
++    if (!port->queue.empty()) break;
++    auto now = std::chrono::steady_clock::now();
++    if (timeout == 0 || (timeout != kInfinite && now >= deadline)) {
+       Wr32(ovl, 0);
+       SetLastError(kWaitTimeout);
+       return 0;
+     }
++    auto next = now + std::chrono::milliseconds(10);
++    if (timeout != kInfinite) next = std::min(next, deadline);
++    g_wait_cv.wait_until(l, next);
+   }
+   CompletionPort::Packet p = port->queue.front();
+   port->queue.pop_front();
+   Wr32(bytes, p.bytes);
+   Wr32(key, p.key);
+   Wr32(ovl, p.overlapped);
++  if (p.error) { SetLastError(p.error); return 0; }
+   return 1;
+ }
+ 
+diff --git a/src/runtime/hle/shell_net.cpp b/src/runtime/hle/shell_net.cpp
+--- a/src/runtime/hle/shell_net.cpp
++++ b/src/runtime/hle/shell_net.cpp
+@@ -24,6 +24,7 @@
+ #include <atomic>
+ #include <memory>
+ #include <vector>
++#include <deque>
+ #include "runtime/lazy_mem.h"
+ #include "runtime/hle/lan_peers.h"
+ #include <cstdlib>
+@@ -113,14 +114,38 @@
+ // array fd_sets and Windows constants. Never pass these structs to BSD.
+ constexpr uint32_t kSocketError = 0xFFFFFFFFu;
+ constexpr size_t kMaxLanSockets = 256;
+-struct LanSocket {
+-  explicit LanSocket(int value) : fd(value) {}
++constexpr size_t kMaxSocketPending = 64;
++constexpr size_t kMaxSocketOutstanding = 1024;
++std::atomic<size_t> lan_outstanding{0};
++struct LanIoCredit {
++  ~LanIoCredit() { lan_outstanding.fetch_sub(1); }
++};
++std::shared_ptr<void> LanReserveIo() {
++  size_t count = lan_outstanding.load();
++  do {
++    if (count >= kMaxSocketOutstanding) return {};
++  } while (!lan_outstanding.compare_exchange_weak(count, count + 1));
++  try { return std::make_shared<LanIoCredit>(); }
++  catch (const std::bad_alloc&) { lan_outstanding.fetch_sub(1); return {}; }
++}
++struct LanIo {
++  uint32_t buffer, size, overlapped, event, key;
++  bool write;
++  std::shared_ptr<KObject> port;
++  std::shared_ptr<void> credit;
++};
++struct LanSocket : KObject {
++  explicit LanSocket(int value) : KObject(Type::Socket), fd(value) {}
+   ~LanSocket() { ::close(fd); }
++  void OnHandleClosed() override;
+   int fd;
++  uint32_t handle = 0;
++  bool closed = false;  // under io_mu
++  std::deque<LanIo> pending;  // under io_mu
+   std::atomic<bool> connecting{false};
+ };
+ std::mutex lan_mu;
+-uint32_t lan_refs = 0, lan_next = 0x10000;
++uint32_t lan_refs = 0;
+ std::map<uint32_t, std::shared_ptr<LanSocket>> lan_sockets;
+ 
+ uint32_t WsaFail(int error) { SetLastError(error); return kSocketError; }
+@@ -178,9 +203,63 @@
+ #endif
+   std::lock_guard<std::mutex> lock(lan_mu);
+   if (!lan_refs) return WsaFail(10093);
+-  if (lan_sockets.size() >= kMaxLanSockets || lan_next == kSocketError) return WsaFail(10024);
+-  uint32_t id = lan_next++;
++  if (lan_sockets.size() >= kMaxLanSockets) return WsaFail(10024);
++  uint32_t id = NewHandle(socket);
++  socket->handle = id;
+   lan_sockets.emplace(id, std::move(socket)); return id;
++}
++
++void LanComplete(LanIo& io, uint32_t bytes, uint32_t error) {
++  // A guest can unmap an OVERLAPPED while an operation is pending. Never
++  // turn this into a host fault; report an invalid-buffer completion instead.
++  if (LanRange(io.overlapped, 20, true)) {
++    uint32_t status = error == 995 ? 0xc0000120u : error ? 0xc0000001u : 0;
++    Wr32(io.overlapped, status);
++    Wr32(io.overlapped + 4, bytes);
++  } else { error = 998; bytes = 0; }
++  if (io.event & ~1u) SignalEventHandle(io.event & ~1u, false);
++  if (!(io.event & 1u))
++    PostCompletion(io.port.get(), bytes, io.key, io.overlapped, error, std::move(io.credit));
++}
++
++void LanSocket::OnHandleClosed() {
++  {
++    std::lock_guard<std::mutex> lock(lan_mu);
++    lan_sockets.erase(handle);
++  }
++  std::lock_guard<std::mutex> lock(io_mu);
++  if (closed) return;
++  closed = true;
++  for (auto& io : pending) LanComplete(io, 0, 995);
++  pending.clear();
++  // Existing transport leases prevent the descriptor being reused while a
++  // synchronous send/receive is waking up from shutdown.
++  ::shutdown(fd, SHUT_RDWR);
++}
++
++void LanPump(const std::shared_ptr<LanSocket>& socket, KObject* port) {
++  std::lock_guard<std::mutex> lock(socket->io_mu);
++  if (socket->closed || socket->completion_port.get() != port) return;
++  bool blockedRead = false, blockedWrite = false;
++  for (auto it = socket->pending.begin(); it != socket->pending.end();) {
++    bool& blocked = it->write ? blockedWrite : blockedRead;
++    if (blocked) { ++it; continue; }
++    uint32_t error = 0, bytes = 0;
++    if (!LanRange(it->overlapped, 20, true) || !LanRange(it->buffer, it->size, !it->write)) {
++      error = 998;
++    } else {
++      ssize_t result = it->write
++          ? ::send(socket->fd, GPtr(it->buffer), it->size, MSG_DONTWAIT)
++          : ::recv(socket->fd, GPtr(it->buffer), it->size, MSG_DONTWAIT);
++      if (result < 0 && (errno == EAGAIN || errno == EINTR)) {
++        blocked = true; ++it; continue;
++      }
++      if (result < 0) error = uint32_t(WsaErrno(errno));
++      else bytes = uint32_t(result);
++    }
++    LanComplete(*it, bytes, error);
++    it = socket->pending.erase(it);
++  }
+ }
+ bool LanAddress(uint32_t p, uint32_t size, sockaddr_in& address) {
+   if (int32_t(size) < 16 || !LanRange(p, 16, false)) { WsaFail(10014); return false; }
+@@ -217,16 +296,8 @@
+   return LanAdopt(::socket(AF_INET, type == 1 ? SOCK_STREAM : SOCK_DGRAM, protocol));
+ }
+ HLE_NAMED("wsock32.dll", "#3", closesocket, 1) {
+-  std::shared_ptr<LanSocket> socket;
+-  {
+-    std::lock_guard<std::mutex> lock(lan_mu);
+-    if (!lan_refs) return WsaFail(10093);
+-    auto it = lan_sockets.find(Arg(c, 0));
+-    if (it == lan_sockets.end()) return WsaFail(10038);
+-    socket = it->second; lan_sockets.erase(it);
+-  }
+-  // Wake in-flight operations; their leases keep the fd from being reused.
+-  ::shutdown(socket->fd, SHUT_RDWR); return 0;
++  auto socket = LanGet(Arg(c, 0)); if (!socket) return kSocketError;
++  return CloseHandleValue(Arg(c, 0)) ? 0 : WsaFail(10038);
+ }
+ HLE_NAMED("wsock32.dll", "#2", bind, 3) {
+   auto s = LanGet(Arg(c, 0)); if (!s) return kSocketError;
+@@ -478,7 +549,7 @@
+     if (--lan_refs) return 0;
+     closed.swap(lan_sockets);
+   }
+-  for (auto& entry : closed) ::shutdown(entry.second->fd, SHUT_RDWR);
++  for (auto& entry : closed) CloseHandleValue(entry.first);
+   return 0;
+ }
+ 
+@@ -590,4 +661,46 @@
+ HLE_NAMED("wsock32.dll", "#111", WSAGetLastError, 0) { return Rd32(CurrentThread()->teb + 0x34); }
+ 
+ }  // namespace
++
++uint32_t SocketFileIo(Ctx& c, bool write) {
++  auto object = GetHandle(Arg(c, 0));
++  if (!object || object->type != KObject::Type::Socket) { SetLastError(6); return 0; }
++  auto socket = std::static_pointer_cast<LanSocket>(object);
++  const uint32_t buffer = Arg(c, 1), size = Arg(c, 2), out = Arg(c, 3), ovl = Arg(c, 4);
++  if (!LanRange(buffer, size, !write) || (out && !LanRange(out, 4, true)) ||
++      (ovl && !LanRange(ovl, 20, true))) { SetLastError(998); return 0; }
++  if (size > INT_MAX) { SetLastError(87); return 0; }
++  if (!ovl) {
++    if (!out) { SetLastError(87); return 0; }
++    Wr32(out, 0);
++    ssize_t result = write ? ::send(socket->fd, GPtr(buffer), size, 0)
++                           : ::recv(socket->fd, GPtr(buffer), size, 0);
++    if (result < 0) { SetLastError(WsaErrno(errno)); return 0; }
++    Wr32(out, uint32_t(result)); return 1;
++  }
++  std::lock_guard<std::mutex> lock(socket->io_mu);
++  if (socket->closed) { SetLastError(6); return 0; }
++  // Event-only operation needs a separate wait integration; fail explicitly
++  // until supported rather than leave an operation that can never complete.
++  if (!socket->completion_port) { SetLastError(50); return 0; }
++  if (socket->pending.size() >= kMaxSocketPending) { SetLastError(8); return 0; }
++  auto credit = LanReserveIo();
++  if (!credit) { SetLastError(8); return 0; }
++  const uint32_t event = Rd32(ovl + 16);
++  if ((event & ~1u) && !ResetEventHandle(event & ~1u)) { SetLastError(6); return 0; }
++  socket->pending.push_back({buffer, size, ovl, Rd32(ovl + 16), socket->completion_key,
++                             write, socket->completion_port, std::move(credit)});
++  Wr32(ovl, 0x103); Wr32(ovl + 4, 0);
++  if (out) Wr32(out, 0);
++  SetLastError(997); return 0;
++}
++
++void PumpSocketCompletions(KObject* port) {
++  std::vector<std::shared_ptr<LanSocket>> sockets;
++  {
++    std::lock_guard<std::mutex> lock(lan_mu);
++    for (const auto& entry : lan_sockets) sockets.push_back(entry.second);
++  }
++  for (const auto& socket : sockets) LanPump(socket, port);
++}
+ }  // namespace recomp::hle

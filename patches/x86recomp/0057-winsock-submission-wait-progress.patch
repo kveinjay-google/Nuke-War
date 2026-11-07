@@ -1,0 +1,77 @@
+--- a/src/runtime/hle/shell_net.cpp
++++ b/src/runtime/hle/shell_net.cpp
+@@ -339,7 +339,7 @@
+ }
+ void LanPump(const std::shared_ptr<LanSocket>& socket, KObject* port) {
+   std::lock_guard<std::mutex> lock(socket->io_mu);
+-  if (socket->closed || socket->completion_port.get() != port) return;
++  if (socket->closed || (port && socket->completion_port.get() != port)) return;
+   bool blockedRead = false, blockedWrite = false;
+   for (auto it = socket->pending.begin(); it != socket->pending.end();) {
+     bool& blocked = it->write ? blockedWrite : blockedRead;
+@@ -864,7 +864,7 @@
+     if (result < 0) { SetLastError(WsaErrno(errno)); return 0; }
+     Wr32(out, uint32_t(result)); return 1;
+   }
+-  std::lock_guard<std::mutex> lock(socket->io_mu);
++  std::unique_lock<std::mutex> lock(socket->io_mu);
+   if (socket->closed) { SetLastError(6); return 0; }
+   // Event-only operation needs a separate wait integration; fail explicitly
+   // until supported rather than leave an operation that can never complete.
+@@ -878,6 +878,11 @@
+                              write, socket->completion_port, std::move(credit)});
+   Wr32(ovl, 0x103); Wr32(ovl + 4, 0);
+   if (out) Wr32(out, 0);
++  const auto port = socket->completion_port;
++  lock.unlock();
++  // Submission must initiate real transport, independently of whether the
++  // application has started dequeuing completion notifications.
++  LanPump(socket, port.get());
+   SetLastError(997); return 0;
+ }
+ 
+--- a/src/runtime/hle/kernel32_sync.cpp
++++ b/src/runtime/hle/kernel32_sync.cpp
+@@ -133,6 +133,11 @@
+   } reg{objs, tid};
+   for (const auto& o : objs) o->Waiting(tid, true);
+   for (;;) {
++    // Event-based overlapped callers need progress even when they deliberately
++    // suppress IOCP packets. Posting/signaling acquires g_wait_mu itself.
++    l.unlock();
++    hle::PumpSocketCompletions(nullptr);
++    l.lock();
+     if (wait_all) {
+       bool all = true;
+       for (const auto& o : objs) all = all && o->Signalled(tid);
+@@ -147,12 +152,11 @@
+           return kWaitObject0 + uint32_t(i);
+         }
+     }
+-    if (timeout_ms == 0) return kWaitTimeout;
+-    if (timeout_ms == kInfinite) {
+-      g_wait_cv.wait(l);
+-    } else if (g_wait_cv.wait_until(l, deadline) == std::cv_status::timeout) {
+-      return kWaitTimeout;  // deadline passed: no re-check
+-    }
++    const auto now = std::chrono::steady_clock::now();
++    if (timeout_ms == 0 || (timeout_ms != kInfinite && now >= deadline)) return kWaitTimeout;
++    auto next = now + std::chrono::milliseconds(10);
++    if (timeout_ms != kInfinite) next = std::min(next, deadline);
++    g_wait_cv.wait_until(l, next);
+   }
+ }
+ 
+@@ -406,9 +410,11 @@
+   }
+   auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout);
+   std::unique_lock<std::mutex> l(g_wait_mu);
+-  while (port->queue.empty()) {
++  for (;;) {
+     // Poll only from an existing game waiter, with no host thread pool. Never
+     // hold g_wait_mu while a socket completion signals an event/posts a packet.
++    // Progress transport even when application packets are already queued;
++    // pumping appends completions without changing their existing FIFO order.
+     l.unlock();
+     PumpSocketCompletions(port.get());
+     l.lock();

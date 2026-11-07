@@ -1,0 +1,147 @@
+--- a/src/runtime/gfx/gpu_device.cpp
++++ b/src/runtime/gfx/gpu_device.cpp
+@@ -17,7 +17,7 @@
+ // Colour textures and render targets are all B8G8R8A8 (D3D's A8R8G8B8
+ // memory layout): other D3D formats are converted on upload and on
+ // readback, as the d3d9 backend does for its X8R8G8B8 back buffer. DXT
+-// stays compressed (BC1-3).
++// stays compressed (BC1-3) where supported, otherwise decodes to BGRA8.
+ 
+ #include <SDL3/SDL.h>
+ 
+@@ -35,6 +35,7 @@
+ #include <vector>
+ 
+ #include "runtime/gfx/device.h"
++#include "runtime/gfx/bc_decode.h"
+ #include "runtime/gfx/shader_compile.h"
+ #include "runtime/log.h"
+ 
+@@ -377,7 +378,7 @@
+                             {Format::DXT5, SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM}})
+       if (!SDL_GPUTextureSupportsFormat(dev_, sdl, SDL_GPU_TEXTURETYPE_2D,
+                                         SDL_GPU_TEXTUREUSAGE_SAMPLER))
+-        WarnF("gfx: this GPU cannot sample format %u (DXT)\n", unsigned(d3d));
++        WarnF("gfx: format %u (DXT) uses CPU BGRA8 decode fallback\n", unsigned(d3d));
+     depth24_ = SupportsDepth(SDL_GPU_TEXTUREFORMAT_D24_UNORM)
+                    ? SDL_GPU_TEXTUREFORMAT_D24_UNORM : SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+     depth24s8_ = SupportsDepth(SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT)
+@@ -498,6 +499,9 @@
+     SDL_GPUTextureCreateInfo ti{};
+     ti.type = SDL_GPU_TEXTURETYPE_2D;
+     ti.format = GpuFormat(fmt);
++    t.decode_bc = !rt && IsCompressed(fmt) && !SDL_GPUTextureSupportsFormat(dev_, ti.format, ti.type,
++                                                                   SDL_GPU_TEXTUREUSAGE_SAMPLER);
++    if (t.decode_bc) ti.format = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
+     ti.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | (rt ? SDL_GPU_TEXTUREUSAGE_COLOR_TARGET : 0);
+     ti.width = Uint32(w);
+     ti.height = Uint32(h);
+@@ -560,6 +564,20 @@
+     if (Pending(t.tex)) Flush();
+     const uint8_t* s = static_cast<const uint8_t*>(src);
+     if (IsCompressed(t.fmt)) {
++      if (t.decode_bc) {
++        // Input remains block-compressed. Only the device-side storage changes;
++        // preserve the mip, cube layer, rectangle and premultiplied channels.
++        std::vector<uint32_t> px(size_t(w) * h);
++        unsigned bc = t.fmt == Format::DXT1 ? 1 :
++                      (t.fmt == Format::DXT2 || t.fmt == Format::DXT3) ? 2 : 3;
++        if (!DecodeBC(bc, w, h, s, pitch, px.data(), px.size())) {
++          WarnF("gfx: invalid BC upload %dx%d pitch %u\n", w, h, pitch);
++          return;
++        }
++        QueueUpload(t.tex, level, c.left, c.top, w, h, px.data(), uint32_t(w) * 4,
++                    uint32_t(h), uint32_t(w) * 4, false, false, layer);
++        return;
++      }
+       uint32_t row = RowPitch(t.fmt, uint32_t(w)), rows = RowCount(t.fmt, uint32_t(h));
+       QueueUpload(t.tex, level, c.left, c.top, w, h, s, pitch, rows, row, false, true, layer);
+       return;
+@@ -596,6 +614,9 @@
+     SDL_GPUTextureCreateInfo ti{};
+     ti.type = SDL_GPU_TEXTURETYPE_CUBE;
+     ti.format = GpuFormat(fmt);
++    t.decode_bc = IsCompressed(fmt) && !SDL_GPUTextureSupportsFormat(dev_, ti.format, ti.type,
++                                                                   SDL_GPU_TEXTUREUSAGE_SAMPLER);
++    if (t.decode_bc) ti.format = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
+     ti.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+     ti.width = ti.height = Uint32(size);
+     ti.layer_count_or_depth = 6;
+@@ -1366,6 +1387,7 @@
+     Format fmt = Format::Unknown;
+     bool rt = false;
+     bool cube = false;
++    bool decode_bc = false;
+   };
+   struct Depth {
+     SDL_GPUTexture* tex = nullptr;
+--- /dev/null
++++ b/src/runtime/gfx/bc_decode.h
+@@ -0,0 +1,67 @@
++#pragma once
++// S3TC block decoding for sampler fallback. Output words are ARGB, hence
++// BGRA bytes on the supported little-endian hosts, matching SDL BGRA8.
++// DXT2/4 use the same stored (premultiplied) channels as BC2/3. Do not
++// unpremultiply: blend-state interpretation belongs to the guest pipeline.
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <limits>
++
++namespace recomp::gfx {
++inline bool DecodeBC(unsigned bc, int width, int height, const uint8_t* src,
++                     uint32_t pitch, uint32_t* dst, size_t capacity) {
++  if (bc < 1 || bc > 3 || width <= 0 || height <= 0 || !src || !dst) return false;
++  const size_t w = size_t(width), h = size_t(height);
++  if (w > std::numeric_limits<size_t>::max() / h || capacity < w * h) return false;
++  const size_t bytes = bc == 1 ? 8 : 16, columns = (w + 3) / 4;
++  if (columns > pitch / bytes) return false;
++  const auto word = [](const uint8_t* p) { return unsigned(p[0]) | unsigned(p[1]) << 8; };
++  const auto color = [](unsigned v) {
++    unsigned r = (v >> 11) & 31, g = (v >> 5) & 63, b = v & 31;
++    return uint32_t(0xff000000u | ((r << 3 | r >> 2) << 16) |
++                    ((g << 2 | g >> 4) << 8) | (b << 3 | b >> 2));
++  };
++  for (size_t by = 0; by < (h + 3) / 4; ++by) {
++    for (size_t bx = 0; bx < columns; ++bx) {
++      const uint8_t* block = src + by * pitch + bx * bytes;
++      const uint8_t* rgb = block + (bc == 1 ? 0 : 8);
++      unsigned a = word(rgb), b = word(rgb + 2);
++      uint32_t colors[4] = {color(a), color(b), 0xff000000u, 0xff000000u};
++      for (unsigned shift : {0u, 8u, 16u}) {
++        unsigned c0 = (colors[0] >> shift) & 255, c1 = (colors[1] >> shift) & 255;
++        if (bc == 1 && a <= b) {
++          colors[2] |= ((c0 + c1) / 2) << shift;
++          colors[3] = 0;
++        } else {
++          colors[2] |= ((2 * c0 + c1) / 3) << shift;
++          colors[3] |= ((c0 + 2 * c1) / 3) << shift;
++        }
++      }
++      uint32_t indices = uint32_t(rgb[4]) | uint32_t(rgb[5]) << 8 |
++                         uint32_t(rgb[6]) << 16 | uint32_t(rgb[7]) << 24;
++      unsigned alpha[8] = {}; uint64_t alpha_indices = 0;
++      if (bc == 3) {
++        alpha[0] = block[0]; alpha[1] = block[1];
++        if (alpha[0] > alpha[1]) {
++          for (unsigned i = 2; i < 8; ++i) alpha[i] = ((8-i)*alpha[0]+(i-1)*alpha[1])/7;
++        } else {
++          for (unsigned i = 2; i < 6; ++i) alpha[i] = ((6-i)*alpha[0]+(i-1)*alpha[1])/5;
++          alpha[6] = 0; alpha[7] = 255;
++        }
++        for (unsigned i = 0; i < 6; ++i) alpha_indices |= uint64_t(block[2+i]) << (8*i);
++      }
++      for (size_t y = 0; y < std::min(size_t(4), h - by*4); ++y) {
++        for (size_t x = 0; x < std::min(size_t(4), w - bx*4); ++x) {
++          unsigned i = unsigned(y*4+x);
++          uint32_t pixel = colors[(indices >> (2*i)) & 3];
++          if (bc == 2) pixel = (pixel & 0xffffffu) | uint32_t(((block[i/2] >> (4*(i%2))) & 15)*17) << 24;
++          if (bc == 3) pixel = (pixel & 0xffffffu) | uint32_t(alpha[(alpha_indices >> (3*i)) & 7]) << 24;
++          dst[(by*4+y)*w+bx*4+x] = pixel;
++        }
++      }
++    }
++  }
++  return true;
++}
++} // namespace recomp::gfx

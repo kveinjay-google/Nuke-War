@@ -1,0 +1,123 @@
+--- a/src/runtime/hle/hle.cpp
++++ b/src/runtime/hle/hle.cpp
+@@ -24,12 +24,13 @@
+ // for signal-driven guest faults, preserving the global HLE-depth guard.
+ bool RaiseAccessViolation(Ctx& c, bool write, uint32_t addr);
+ 
+-void EnsureInterlockedAccess(Ctx& c, uint32_t va) {
++namespace {
++
++void EnsureReadWriteAccess(Ctx& c, uint32_t va, uint32_t bytes, const char* operation) {
+   GuestMemory& mem = g_proc->mem;
+-  constexpr uint64_t bytes = sizeof(uint32_t);
+   const uint64_t end = uint64_t(va) + bytes;
+   if (end > GuestMemory::kSize)
+-    FatalF("Interlocked operand %08X wraps the guest address space", va);
++    FatalF("%s operand %08X wraps the guest address space", operation, va);
+   const uint32_t last = uint32_t(end - 1) & ~0xFFFu;
+   auto accessible = [&](uint32_t page) {
+     return mem.IsCommitted(page) &&
+@@ -39,7 +40,7 @@
+     if (!accessible(page)) {
+       const uint32_t address = std::max(page, va);
+       if (!RaiseAccessViolation(c, true, address) || !accessible(page))
+-        FatalF("Interlocked write access violation at %08X was not repaired", address);
++        FatalF("%s write access violation at %08X was not repaired", operation, address);
+     }
+     if (page == last) break;
+   }
+@@ -48,12 +49,22 @@
+   // continuing handler. This is not synchronization with concurrent VM changes.
+   for (uint32_t page = va & ~0xFFFu;; page += GuestMemory::kPageSize) {
+     if (!accessible(page))
+-      FatalF("Interlocked operand %08X lost access during guest repair", va);
++      FatalF("%s operand %08X lost access during guest repair", operation, va);
+     if (page == last) break;
+   }
+   // A committed lazy page can still be host-inaccessible. Settle it outside
+   // the atomic operation; lazy::Touch releases its registry lock on return.
+-  lazy::Touch(va, uint32_t(bytes));
++  lazy::Touch(va, bytes);
++}
++
++}  // namespace
++
++void EnsureInterlockedAccess(Ctx& c, uint32_t va) {
++  EnsureReadWriteAccess(c, va, sizeof(uint32_t), "Interlocked");
++}
++
++void EnsureCriticalSectionAccess(Ctx& c, uint32_t va) {
++  EnsureReadWriteAccess(c, va, 24, "CriticalSection");
+ }
+ 
+ namespace {
+--- a/src/runtime/hle/hle.h
++++ b/src/runtime/hle/hle.h
+@@ -103,6 +103,12 @@
+ // outside this preflight's guarantee.
+ void EnsureInterlockedAccess(Ctx& c, uint32_t va);
+ 
++// A valid x86 CRITICAL_SECTION occupies 24 writable bytes. Check the complete
++// structure before initialization or lock-field mutation, outside host locks.
++// Uses the same synchronous guest-SEH/revalidation rules and serialized-VM
++// limitation as Interlocked; does not admit arbitrary signal faults in HLE.
++void EnsureCriticalSectionAccess(Ctx& c, uint32_t va);
++
+ }  // namespace recomp::hle
+ 
+ #define RECOMP_HLE_CAT2(a, b) a##b
+--- a/src/runtime/hle/kernel32.cpp
++++ b/src/runtime/hle/kernel32.cpp
+@@ -830,17 +830,19 @@
+ }
+ 
+ HLE("kernel32.dll", InitializeCriticalSection, 1) {
+-  uint32_t cs = Arg(c, 0);
++  const uint32_t cs = Arg(c, 0);
++  hle::EnsureCriticalSectionAccess(c, cs);
+   std::memset(GPtr(cs), 0, 24);
+   Wr32(cs + 4, 0xFFFFFFFF);  // LockCount: -1 = free
+   return 0;
+ }
+ 
+ HLE("kernel32.dll", InitializeCriticalSectionAndSpinCount, 2) {
+-  uint32_t cs = Arg(c, 0);
++  const uint32_t cs = Arg(c, 0), spin = Arg(c, 1);
++  hle::EnsureCriticalSectionAccess(c, cs);
+   std::memset(GPtr(cs), 0, 24);
+   Wr32(cs + 4, 0xFFFFFFFF);
+-  Wr32(cs + 20, Arg(c, 1));  // SpinCount (no effect here)
++  Wr32(cs + 20, spin);  // SpinCount (no effect here)
+   return 1;
+ }
+ 
+@@ -851,7 +853,8 @@
+ }
+ 
+ HLE("kernel32.dll", EnterCriticalSection, 1) {
+-  uint32_t cs = Arg(c, 0), tid = CurrentThread()->tid;
++  const uint32_t cs = Arg(c, 0), tid = CurrentThread()->tid;
++  hle::EnsureCriticalSectionAccess(c, cs);
+   uint32_t* lock_count = CsField(cs, 4);
+   uint32_t* recursion = CsField(cs, 8);
+   uint32_t* owner = CsField(cs, 12);
+@@ -876,7 +879,8 @@
+ // TRUE if the section was free (now owned) or already the caller's
+ // (one more recursion); FALSE, without waiting, if another thread owns it.
+ HLE("kernel32.dll", TryEnterCriticalSection, 1) {
+-  uint32_t cs = Arg(c, 0), tid = CurrentThread()->tid;
++  const uint32_t cs = Arg(c, 0), tid = CurrentThread()->tid;
++  hle::EnsureCriticalSectionAccess(c, cs);
+   uint32_t* lock_count = CsField(cs, 4);
+   uint32_t* recursion = CsField(cs, 8);
+   uint32_t* owner = CsField(cs, 12);
+@@ -896,7 +900,8 @@
+ }
+ 
+ HLE("kernel32.dll", LeaveCriticalSection, 1) {
+-  uint32_t cs = Arg(c, 0);
++  const uint32_t cs = Arg(c, 0);
++  hle::EnsureCriticalSectionAccess(c, cs);
+   uint32_t* lock_count = CsField(cs, 4);
+   uint32_t* recursion = CsField(cs, 8);
+   uint32_t* owner = CsField(cs, 12);

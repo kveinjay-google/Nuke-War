@@ -31,7 +31,7 @@ for h in ctx lifted simd64 sse x87; do cp "$X86/src/runtime/$h.h" "$KIT/include/
 cp "$X86/src/runtime/lifted_table.cpp" "$KIT/src/"
 cp -R "$ROOT/config/symbols" "$ROOT"/config/*.manifest "$ROOT/config/jumptable_corrections.tsv" "$KIT/config/"
 cp "$X86/tools/pe_symbols.py" "$ROOT/scripts/jumptable_corrections.py" "$ROOT/scripts/native_install.py" \
-  "$ROOT/scripts/font_keydata.py" "$ROOT/scripts/poc/build_module.sh" "$KIT/scripts/"
+  "$ROOT/scripts/font_keydata.py" "$ROOT/scripts/host_stormlib.py" "$ROOT/scripts/poc/build_module.sh" "$KIT/scripts/"
 sed -n 's/^REFROZEN_MODULE_STAMP:STRING=//p' "$BUILD/CMakeCache.txt" > "$KIT/stamp.txt"
 cp "$ROOT"/.website/public/fonts/{cinzel-latin-wght-normal,cormorant-garamond-latin-wght-normal,cormorant-garamond-latin-wght-italic,inter-latin-wght-normal}.woff2 \
   "$ROOT"/.website/public/fonts/OFL-*.txt "$KIT/resources/"

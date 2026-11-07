@@ -1,0 +1,259 @@
+diff --git a/src/runtime/hle/shell_net.cpp b/src/runtime/hle/shell_net.cpp
+--- a/src/runtime/hle/shell_net.cpp
++++ b/src/runtime/hle/shell_net.cpp
+@@ -128,21 +128,28 @@
+   try { return std::make_shared<LanIoCredit>(); }
+   catch (const std::bad_alloc&) { lan_outstanding.fetch_sub(1); return {}; }
+ }
++struct LanSocket;
+ struct LanIo {
+   uint32_t buffer, size, overlapped, event, key;
+   bool write;
+   std::shared_ptr<KObject> port;
+   std::shared_ptr<void> credit;
++  std::shared_ptr<LanSocket> accept_target = {};
++  uint32_t local_size = 0, remote_size = 0;
++  bool connected = false;
+ };
+ struct LanSocket : KObject {
+   explicit LanSocket(int value) : KObject(Type::Socket), fd(value) {}
+   ~LanSocket() { ::close(fd); }
+   void OnHandleClosed() override;
+-  int fd;
++  std::atomic<int> fd;
+   uint32_t handle = 0;
+   bool closed = false;  // under io_mu
++  bool accept_pending = false;  // under io_mu
++  uint32_t accepted_listener = 0;  // under io_mu
+   std::deque<LanIo> pending;  // under io_mu
+   std::atomic<bool> connecting{false};
++  std::atomic<bool> listening{false};
+ };
+ std::mutex lan_mu;
+ uint32_t lan_refs = 0;
+@@ -210,6 +217,10 @@
+ }
+ 
+ void LanComplete(LanIo& io, uint32_t bytes, uint32_t error) {
++  if (io.accept_target) {
++    std::lock_guard<std::mutex> lock(io.accept_target->io_mu);
++    io.accept_target->accept_pending = false;
++  }
+   // A guest can unmap an OVERLAPPED while an operation is pending. Never
+   // turn this into a host fault; report an invalid-buffer completion instead.
+   if (LanRange(io.overlapped, 20, true)) {
+@@ -237,6 +248,86 @@
+   ::shutdown(fd, SHUT_RDWR);
+ }
+ 
++void LanRawAddress(uint32_t p, const sockaddr_in& address) {
++  std::memset(GPtr(p), 0, 16); Wr16(p, 2); Wr16(p + 2, address.sin_port);
++  Wr32(p + 4, address.sin_addr.s_addr);
++}
++bool LanCopyOptions(int source, int destination) {
++  for (int option : {SO_KEEPALIVE, SO_OOBINLINE, SO_SNDBUF, SO_RCVBUF}) {
++    int value = 0; socklen_t n = sizeof(value);
++    if (::getsockopt(source, SOL_SOCKET, option, &value, &n) < 0 ||
++        ::setsockopt(destination, SOL_SOCKET, option, &value, n) < 0) return false;
++  }
++  int value = 0; socklen_t n = sizeof(value);
++  return ::getsockopt(source, IPPROTO_TCP, TCP_NODELAY, &value, &n) == 0 &&
++         ::setsockopt(destination, IPPROTO_TCP, TCP_NODELAY, &value, n) == 0;
++}
++// Listener io_mu is held. The accept target cannot itself be a listener;
++// lock order never recurses through a second pending-accept queue.
++bool LanPumpAccept(const std::shared_ptr<LanSocket>& listener, LanIo& io,
++                   uint32_t& bytes, uint32_t& error) {
++  auto target = io.accept_target;
++  std::lock_guard<std::mutex> lock(target->io_mu);
++  if (target->closed) { error = 995; return true; }
++  const uint64_t total = uint64_t(io.size) + io.local_size + io.remote_size;
++  if (total > UINT32_MAX || !LanRange(io.buffer, uint32_t(total), true)) {
++    error = 998; return true;
++  }
++  if (!io.connected) {
++    pollfd ready{listener->fd, POLLIN, 0};
++    int polled = ::poll(&ready, 1, 0);
++    if (polled < 0) {
++      if (errno == EINTR) return false;
++      error = uint32_t(WsaErrno(errno)); return true;
++    }
++    if (!polled) return false;
++    if (!(ready.revents & POLLIN)) {
++      error = ready.revents & POLLNVAL ? 10038u : 10053u; return true;
++    }
++    // A connection can abort between poll and accept. Never let a guest IOCP
++    // pump block in accept on a blocking listener. All accepts and FIONBIO
++    // changes share this listener's io_mu; restore its actual mode afterwards.
++    int flags = ::fcntl(listener->fd, F_GETFL, 0);
++    if (flags < 0 || ::fcntl(listener->fd, F_SETFL, flags | O_NONBLOCK) < 0) {
++      error = uint32_t(WsaErrno(errno)); return true;
++    }
++    int fd = ::accept(listener->fd, nullptr, nullptr);
++    int accepted_error = errno;
++    if (::fcntl(listener->fd, F_SETFL, flags) < 0) {
++      error = uint32_t(WsaErrno(errno)); if (fd >= 0) ::close(fd); return true;
++    }
++    if (fd < 0) {
++      if (accepted_error == EAGAIN || accepted_error == EINTR) return false;
++      error = uint32_t(WsaErrno(accepted_error)); return true;
++    }
++    // AcceptEx preserves the supplied socket's options until its context is
++    // updated. BSD accept would otherwise inherit listener options early.
++    const int mode = ::fcntl(target->fd, F_GETFL, 0);
++    if (mode < 0 || ::fcntl(fd, F_SETFL, mode & O_NONBLOCK) < 0 ||
++        !LanCopyOptions(target->fd, fd)) {
++      error = uint32_t(WsaErrno(errno)); ::close(fd); return true;
++    }
++#ifdef SO_NOSIGPIPE
++    int yes = 1; ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
++#endif
++    sockaddr_in local{}, remote{}; socklen_t ln = sizeof(local), rn = sizeof(remote);
++    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &ln) < 0 ||
++        ::getpeername(fd, reinterpret_cast<sockaddr*>(&remote), &rn) < 0) {
++      error = uint32_t(WsaErrno(errno)); ::close(fd); return true;
++    }
++    ::close(target->fd.exchange(fd));
++    target->accepted_listener = listener->handle;
++    LanRawAddress(io.buffer + io.size + 16, local);
++    LanRawAddress(io.buffer + io.size + io.local_size + 16, remote);
++    io.connected = true;
++  }
++  if (!io.size) return true;
++  ssize_t result = ::recv(target->fd, GPtr(io.buffer), io.size, MSG_DONTWAIT);
++  if (result < 0 && (errno == EAGAIN || errno == EINTR)) return false;
++  if (result < 0) error = uint32_t(WsaErrno(errno));
++  else bytes = uint32_t(result);
++  return true;
++}
+ void LanPump(const std::shared_ptr<LanSocket>& socket, KObject* port) {
+   std::lock_guard<std::mutex> lock(socket->io_mu);
+   if (socket->closed || socket->completion_port.get() != port) return;
+@@ -247,6 +338,8 @@
+     uint32_t error = 0, bytes = 0;
+     if (!LanRange(it->overlapped, 20, true) || !LanRange(it->buffer, it->size, !it->write)) {
+       error = 998;
++    } else if (it->accept_target) {
++      if (!LanPumpAccept(socket, *it, bytes, error)) { ++it; continue; }
+     } else {
+       ssize_t result = it->write
+           ? ::send(socket->fd, GPtr(it->buffer), it->size, MSG_DONTWAIT)
+@@ -278,8 +371,7 @@
+   return true;
+ }
+ void LanStoreAddress(uint32_t p, uint32_t sizep, const sockaddr_in& address) {
+-  std::memset(GPtr(p), 0, 16); Wr16(p, 2); Wr16(p + 2, address.sin_port);
+-  Wr32(p + 4, address.sin_addr.s_addr); Wr32(sizep, 16);
++  LanRawAddress(p, address); Wr32(sizep, 16);
+ }
+ bool LanFlags(uint32_t guest, int& flags) {
+   if (guest & ~7u) { WsaFail(10045); return false; }
+@@ -317,12 +409,15 @@
+ }
+ HLE_NAMED("wsock32.dll", "#13", listen, 2) {
+   auto s = LanGet(Arg(c, 0)); if (!s) return kSocketError;
+-  return WsaResult(::listen(s->fd, int32_t(Arg(c, 1))));
++  int result = ::listen(s->fd, int32_t(Arg(c, 1)));
++  if (!result) s->listening.store(true);
++  return WsaResult(result);
+ }
+ HLE_NAMED("wsock32.dll", "#1", accept, 3) {
+   auto s = LanGet(Arg(c, 0)); if (!s) return kSocketError;
+   uint32_t p = Arg(c, 1), len = Arg(c, 2);
+   if (p && !LanOutputAddress(p, len)) return kSocketError;
++  std::lock_guard<std::mutex> lock(s->io_mu);
+   sockaddr_in a{}; socklen_t n = sizeof(a);
+   int fd = ::accept(s->fd, reinterpret_cast<sockaddr*>(&a), &n);
+   if (fd < 0) return WsaFail(WsaErrno(errno));
+@@ -336,6 +431,54 @@
+   if (h != kSocketError && p) LanStoreAddress(p, len, a);
+   return h;
+ }
++
++// mswsock's real asynchronous accept, sharing the existing guest waiter pump.
++// No detached worker is created and no fabricated connection is returned.
++HLE("mswsock.dll", AcceptEx, 8) {
++  auto listener = LanGet(Arg(c, 0)), target = LanGet(Arg(c, 1));
++  if (!listener || !target) return 0;
++  const uint32_t buffer = Arg(c, 2), receive = Arg(c, 3), local = Arg(c, 4),
++                 remote = Arg(c, 5), out = Arg(c, 6), overlapped = Arg(c, 7);
++  auto fail = [](uint32_t e) { SetLastError(e); return 0u; };
++  if (listener == target || local < 32 || remote < 32) return fail(10022);
++  const uint64_t total = uint64_t(receive) + local + remote;
++  if (total > INT_MAX) return fail(10022);
++  if (!LanRange(buffer, uint32_t(total), true) || !LanRange(overlapped, 20, true) ||
++      (out && !LanRange(out, 4, true))) return fail(10014);
++  int type = 0; socklen_t n = sizeof(int);
++  // Darwin defines SO_ACCEPTCONN but getsockopt may return ENOPROTOOPT.
++  // Track only successful real listen calls, rather than guessing the state.
++  if (!listener->listening.load() || target->listening.load() ||
++      ::getsockopt(target->fd, SOL_SOCKET, SO_TYPE, &type, &n) < 0 || type != SOCK_STREAM) return fail(10022);
++  std::lock_guard<std::mutex> lock(listener->io_mu);
++  std::lock_guard<std::mutex> target_lock(target->io_mu);
++  if (listener->closed || target->closed) return fail(10038);
++  sockaddr_in bound{}; socklen_t bn = sizeof(bound);
++  if (target->accept_pending || target->accepted_listener ||
++      ::getsockname(target->fd, reinterpret_cast<sockaddr*>(&bound), &bn) < 0 || bound.sin_port) return fail(10022);
++  if (!listener->completion_port) return fail(50);
++  if (listener->pending.size() >= kMaxSocketPending) return fail(8);
++  auto credit = LanReserveIo(); if (!credit) return fail(8);
++  const uint32_t event = Rd32(overlapped + 16);
++  if ((event & ~1u) && !ResetEventHandle(event & ~1u)) return fail(6);
++  listener->pending.push_back({buffer, receive, overlapped, event, listener->completion_key,
++      false, listener->completion_port, std::move(credit), target, local, remote, false});
++  target->accept_pending = true;
++  Wr32(overlapped, 0x103); Wr32(overlapped + 4, 0);
++  return fail(997);
++}
++HLE("mswsock.dll", GetAcceptExSockaddrs, 8) {
++  const uint32_t buffer = Arg(c, 0), receive = Arg(c, 1), local = Arg(c, 2), remote = Arg(c, 3);
++  const uint64_t total = uint64_t(receive) + local + remote;
++  if (local < 32 || remote < 32 || total > INT_MAX || !LanRange(buffer, uint32_t(total), false)) {
++    SetLastError(10014); return 0;
++  }
++  for (int i = 4; i < 8; ++i)
++    if (!LanRange(Arg(c, i), 4, true)) { SetLastError(10014); return 0; }
++  Wr32(Arg(c, 4), buffer + receive + 16); Wr32(Arg(c, 5), 16);
++  Wr32(Arg(c, 6), buffer + receive + local + 16); Wr32(Arg(c, 7), 16);
++  return 0; // VOID; only the four output pointers are observable.
++}
+ uint32_t LanGetName(Ctx& c, bool peer) {
+   auto s = LanGet(Arg(c, 0)); if (!s) return kSocketError;
+   uint32_t p = Arg(c, 1), len = Arg(c, 2);
+@@ -351,6 +494,8 @@
+ HLE_NAMED("wsock32.dll", "#12", ioctlsocket, 3) {
+   auto s = LanGet(Arg(c, 0)); if (!s) return kSocketError;
+   uint32_t p = Arg(c, 2); if (!LanRange(p, 4, true)) return WsaFail(10014);
++  std::lock_guard<std::mutex> lock(s->io_mu);
++  if (s->closed) return WsaFail(10038);
+   if (Arg(c, 1) == 0x8004667eu) {
+     int flags = ::fcntl(s->fd, F_GETFL, 0); if (flags < 0) return WsaFail(WsaErrno(errno));
+     return WsaResult(::fcntl(s->fd, F_SETFL, Rd32(p) ? flags | O_NONBLOCK : flags & ~O_NONBLOCK));
+@@ -495,6 +640,14 @@
+ }
+ HLE_NAMED("wsock32.dll", "#21", setsockopt, 5) {
+   auto s = LanGet(Arg(c, 0)); if (!s) return kSocketError;
++  if (Arg(c, 1) == 0xffff && Arg(c, 2) == 0x700b) {
++    if (Arg(c, 4) != 4 || !LanRange(Arg(c, 3), 4, false)) return WsaFail(10014);
++    auto listener = LanGet(Rd32(Arg(c, 3))); if (!listener) return kSocketError;
++    if (s == listener) return WsaFail(10022);
++    std::lock_guard<std::mutex> lock(s->io_mu);
++    if (s->accept_pending || s->accepted_listener != listener->handle) return WsaFail(10022);
++    return LanCopyOptions(listener->fd, s->fd) ? 0 : WsaFail(WsaErrno(errno));
++  }
+   int level, option; if (!LanOption(Arg(c, 1), Arg(c, 2), level, option)) return kSocketError;
+   uint32_t p = Arg(c, 3), n = Arg(c, 4);
+   if (int32_t(n) < 4 || !LanRange(p, 4, false)) return WsaFail(10014);
+diff --git a/src/runtime/hle/hle.cpp b/src/runtime/hle/hle.cpp
+--- a/src/runtime/hle/hle.cpp
++++ b/src/runtime/hle/hle.cpp
+@@ -109,7 +109,8 @@
+       "kernel32.dll", "user32.dll",  "gdi32.dll",    "advapi32.dll",
+       "ole32.dll",    "version.dll", "winmm.dll",    "wsock32.dll",
+       "ddraw.dll",    "mss32.dll",   "binkw32.dll",  "dbghelp.dll",
+-      "imm32.dll",    "shfolder.dll", "ntdll.dll",   "opengl32.dll"};
++      "imm32.dll",    "shfolder.dll", "ntdll.dll",   "opengl32.dll",
++      "mswsock.dll"};
+   return dlls;
+ }
+ 

@@ -1,0 +1,15 @@
+--- a/src/runtime/hle/kernel32.cpp
++++ b/src/runtime/hle/kernel32.cpp
+@@ -1069,7 +1069,11 @@
+   uint32_t src = Arg(c, 2), dst = Arg(c, 4), flags = Arg(c, 1);
+   int32_t n = int32_t(Arg(c, 3)), cap = int32_t(Arg(c, 5));
+   if (!src || n == 0 || n < -1 || cap < 0 || (cap && !dst) || !GuestEncoding(Arg(c, 0))) { SetLastError(87); return 0; }
+-  if (flags & ~uint32_t(8)) { SetLastError(1004); return 0; }
++  // Legacy code-page mappings already produce precomposed Unicode. Accept
++  // MB_PRECOMPOSED without changing conversion; UTF-8 permits only flags 0/8.
++  // MB_COMPOSITE and MB_USEGLYPHCHARS need separate implementations.
++  const uint32_t allowed_flags = ResolveGuestCp(Arg(c, 0)) == 65001 ? 8u : 9u;
++  if (flags & ~allowed_flags) { SetLastError(1004); return 0; }
+   if (n == -1) n = int32_t(std::strlen(g_proc->mem.ptr<const char>(src)) + 1);
+   std::string out;
+   if (!GuestConvert(g_proc->mem.ptr<const char>(src), size_t(n), GuestEncoding(Arg(c, 0)), "UTF-16LE", flags & 8, out)) { SetLastError(1113); return 0; }

@@ -1,0 +1,40 @@
+name: ReFrozenGameAcceptance
+options:
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    DEVELOPMENT_TEAM: "$(RF_TEAM_ID)"
+    SWIFT_VERSION: "5.0"
+    SDKROOT: iphoneos
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: YES
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  ReFrozenGameAcceptance:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - Tests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.refrozen.local.kevin.gameacceptance
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: ""
+        TEST_HOST: ""
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: "$(RF_TEAM_ID)"
+        CODE_SIGN_IDENTITY: "$(RF_SIGN_IDENTITY)"
+        PROVISIONING_PROFILE_SPECIFIER: "$(RF_PROFILE_UUID)"
+        INFOPLIST_KEY_CFBundleDisplayName: reFrozen Acceptance
+schemes:
+  ReFrozenGameAcceptance:
+    build:
+      targets:
+        ReFrozenGameAcceptance: [test]
+    test:
+      gatherCoverageData: false
+      targets:
+        - name: ReFrozenGameAcceptance
+          parallelizable: false
+      commandLineArguments: {}

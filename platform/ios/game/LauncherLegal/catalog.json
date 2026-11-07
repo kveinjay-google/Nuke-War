@@ -1,0 +1,157 @@
+[
+  {
+    "id": "refrozen",
+    "zh": "reFrozen · GPL-3.0-or-later",
+    "en": "reFrozen · GPL-3.0-or-later",
+    "role_zh": "静态重编译移植项目及本启动器。包含完整 GPL 与项目声明。",
+    "role_en": "Static recompilation port and this launcher. Full GPL and project notices.",
+    "files": [
+      "refrozen-1.txt",
+      "refrozen-2.txt"
+    ],
+    "url": "https://github.com/retronative/refrozen",
+    "scope": "runtime"
+  },
+  {
+    "id": "x86recomp",
+    "zh": "x86recomp · MIT",
+    "en": "x86recomp · MIT",
+    "role_zh": "固定版本并应用本项目补丁的 Win32 运行时；重编译器在 Mac 上运行。",
+    "role_en": "Pinned and patched Win32 runtime; the recompiler runs on Mac.",
+    "files": [
+      "x86recomp-1.txt"
+    ],
+    "url": "https://github.com/JTM-rootstorm/x86recomp",
+    "scope": "runtime"
+  },
+  {
+    "id": "sdl",
+    "zh": "SDL 3.4.18 · zlib 及组件许可",
+    "en": "SDL 3.4.18 · zlib and component licenses",
+    "role_zh": "窗口、Metal 图形、声音和输入。附带 HIDAPI 与 YUV 转换许可。",
+    "role_en": "Windows, Metal graphics, audio and input; HIDAPI and YUV conversion notices included.",
+    "files": [
+      "sdl-1.txt",
+      "sdl-2.txt",
+      "sdl-3.txt",
+      "sdl-4.txt",
+      "sdl-5.txt"
+    ],
+    "url": "https://libsdl.org/",
+    "scope": "runtime"
+  },
+  {
+    "id": "ffmpeg",
+    "zh": "FFmpeg 8.1.1 · LGPL-2.1-or-later",
+    "en": "FFmpeg 8.1.1 · LGPL-2.1-or-later",
+    "role_zh": "音视频解码：avformat、avcodec、avutil、swscale 静态链接。本机配置 GPL=0、NONFREE=0、VERSION3=0；不同于上游 macOS 发行包。发布仍须满足对应源码及 LGPL 静态链接要求。",
+    "role_en": "Audio/video decoding: statically linked avformat, avcodec, avutil and swscale. This build has GPL=0, NONFREE=0, VERSION3=0, unlike the upstream macOS package. Distribution still requires corresponding source and LGPL static-link compliance.",
+    "files": [
+      "ffmpeg-1.txt",
+      "ffmpeg-2.txt"
+    ],
+    "url": "https://ffmpeg.org/",
+    "scope": "runtime"
+  },
+  {
+    "id": "glslang",
+    "zh": "glslang · BSD 等多项许可",
+    "en": "glslang · BSD and other licenses",
+    "role_zh": "GLSL/HLSL 与 SPIR-V 着色器处理。保留上游完整复合许可证。",
+    "role_en": "GLSL/HLSL and SPIR-V shader processing. Complete upstream composite license retained.",
+    "files": [
+      "glslang-1.txt"
+    ],
+    "url": "https://github.com/KhronosGroup/glslang",
+    "scope": "runtime"
+  },
+  {
+    "id": "spirvtools",
+    "zh": "SPIRV-Tools · Apache-2.0",
+    "en": "SPIRV-Tools · Apache-2.0",
+    "role_zh": "SPIR-V 处理和优化。",
+    "role_en": "SPIR-V processing and optimization.",
+    "files": [
+      "spirvtools-1.txt"
+    ],
+    "url": "https://github.com/KhronosGroup/SPIRV-Tools",
+    "scope": "runtime"
+  },
+  {
+    "id": "spirvheaders",
+    "zh": "SPIRV-Headers · Khronos MIT 类许可",
+    "en": "SPIRV-Headers · Khronos MIT-style",
+    "role_zh": "着色器头文件与规范定义。",
+    "role_en": "Shader headers and specification definitions.",
+    "files": [
+      "spirvheaders-1.txt"
+    ],
+    "url": "https://github.com/KhronosGroup/SPIRV-Headers",
+    "scope": "runtime"
+  },
+  {
+    "id": "spirvcross",
+    "zh": "SPIRV-Cross · Apache-2.0 等",
+    "en": "SPIRV-Cross · Apache-2.0 and others",
+    "role_zh": "将着色器转换为 iOS Metal MSL。",
+    "role_en": "Shader translation to iOS Metal MSL.",
+    "files": [
+      "spirvcross-1.txt",
+      "spirvcross-2.txt",
+      "spirvcross-3.txt",
+      "spirvcross-4.txt",
+      "spirvcross-5.txt"
+    ],
+    "url": "https://github.com/KhronosGroup/SPIRV-Cross",
+    "scope": "runtime"
+  },
+  {
+    "id": "softfloat",
+    "zh": "Berkeley SoftFloat 3 · BSD-3-Clause",
+    "en": "Berkeley SoftFloat 3 · BSD-3-Clause",
+    "role_zh": "保留 x87 浮点运算语义。",
+    "role_en": "Preserves x87 floating-point semantics.",
+    "files": [
+      "softfloat-1.txt"
+    ],
+    "url": "https://www.jhauser.us/arithmetic/SoftFloat.html",
+    "scope": "runtime"
+  },
+  {
+    "id": "llvm",
+    "zh": "LLVM Demangle 23.1.4 · Apache-2.0 WITH LLVM-exception",
+    "en": "LLVM Demangle 23.1.4 · Apache-2.0 WITH LLVM-exception",
+    "role_zh": "运行时符号解名；并非完整 LLVM 编译器。",
+    "role_en": "Runtime symbol demangling; not the full LLVM compiler.",
+    "files": [
+      "llvm-1.txt"
+    ],
+    "url": "https://llvm.org/",
+    "scope": "runtime"
+  },
+  {
+    "id": "zydis",
+    "zh": "Zydis / Zycore · MIT（构建工具）",
+    "en": "Zydis / Zycore · MIT (build tools)",
+    "role_zh": "仅用于 Mac 上的分析和 lifting，不链接到 iOS App。",
+    "role_en": "Used for analysis and lifting on Mac; not linked into the iOS App.",
+    "files": [
+      "zydis-1.txt",
+      "zydis-2.txt"
+    ],
+    "url": "https://github.com/zyantific/zydis",
+    "scope": "host"
+  },
+  {
+    "id": "stormlib",
+    "zh": "StormLib · MIT（构建工具）",
+    "en": "StormLib · MIT (build tools)",
+    "role_zh": "Mac 资源准备工具使用；不链接到此 iOS App。",
+    "role_en": "Used by Mac data preparation; not linked into this iOS App.",
+    "files": [
+      "stormlib-1.txt"
+    ],
+    "url": "https://github.com/ladislav-zezula/StormLib",
+    "scope": "host"
+  }
+]

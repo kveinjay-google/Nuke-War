@@ -1,0 +1,544 @@
+diff --git a/src/runtime/hle/shell_net.cpp b/src/runtime/hle/shell_net.cpp
+--- a/src/runtime/hle/shell_net.cpp
++++ b/src/runtime/hle/shell_net.cpp
+@@ -5,11 +5,28 @@
+ // saves under My Documents writes to $XDG_DATA_HOME/<id>/drive_c/
+ // Documents and Settings/Player/My Documents/...
+ //
+-// Networking: wsock32 answers host-name queries and its pure functions
+-// (byte order, address text); sockets are not provided (strict stubs).
++// Networking: Winsock 1.1 IPv4 TCP/UDP translated to BSD sockets.
+ // Ordinals are Winsock 1.1's (Wine's wsock32.spec).
+ 
+ #include <arpa/inet.h>
++#include <sys/socket.h>
++#include <sys/ioctl.h>
++#include <netinet/tcp.h>
++#include <netdb.h>
++#include <ifaddrs.h>
++#include <net/if.h>
++#include <poll.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <cerrno>
++#include <climits>
++#include <algorithm>
++#include <atomic>
++#include <memory>
++#include <vector>
++#include "runtime/lazy_mem.h"
++#include "runtime/hle/lan_peers.h"
++#include <cstdlib>
+ #include <sys/stat.h>
+ 
+ #include <cstring>
+@@ -92,8 +109,357 @@
+ 
+ // ---- wsock32 ------------------------------------------------------------------------
+ 
++// Winsock 1.1 uses guest handles, sockaddr_in without Darwin's sin_len,
++// array fd_sets and Windows constants. Never pass these structs to BSD.
++constexpr uint32_t kSocketError = 0xFFFFFFFFu;
++constexpr size_t kMaxLanSockets = 256;
++struct LanSocket {
++  explicit LanSocket(int value) : fd(value) {}
++  ~LanSocket() { ::close(fd); }
++  int fd;
++  std::atomic<bool> connecting{false};
++};
++std::mutex lan_mu;
++uint32_t lan_refs = 0, lan_next = 0x10000;
++std::map<uint32_t, std::shared_ptr<LanSocket>> lan_sockets;
++
++uint32_t WsaFail(int error) { SetLastError(error); return kSocketError; }
++int WsaErrno(int error) {
++  switch (error) {
++    case EINTR: return 10004; case EACCES: case EPERM: return 10013;
++    case EFAULT: return 10014; case EINVAL: return 10022;
++    case EMFILE: case ENFILE: return 10024; case EAGAIN: return 10035;
++    case EINPROGRESS: return 10036; case EALREADY: return 10037;
++    case EBADF: case ENOTSOCK: return 10038; case EDESTADDRREQ: return 10039;
++    case EMSGSIZE: return 10040; case EPROTOTYPE: return 10041;
++    case ENOPROTOOPT: return 10042; case EPROTONOSUPPORT: return 10043;
++    case ESOCKTNOSUPPORT: return 10044; case EOPNOTSUPP: return 10045;
++    case EAFNOSUPPORT: return 10047; case EADDRINUSE: return 10048;
++    case EADDRNOTAVAIL: return 10049; case ENETDOWN: return 10050;
++    case ENETUNREACH: return 10051; case ENETRESET: return 10052;
++    case ECONNABORTED: return 10053; case ECONNRESET: case EPIPE: return 10054;
++    case ENOBUFS: case ENOMEM: return 10055; case EISCONN: return 10056;
++    case ENOTCONN: return 10057; case ETIMEDOUT: return 10060;
++    case ECONNREFUSED: return 10061; case EHOSTUNREACH: return 10065;
++    default: return 10022;
++  }
++}
++uint32_t WsaResult(int result) { return result < 0 ? WsaFail(WsaErrno(errno)) : uint32_t(result); }
++bool LanRange(uint32_t p, uint32_t size, bool write) {
++  if (!size) return true;
++  if (!p || uint64_t(p) + size > uint64_t(UINT32_MAX) + 1) return false;
++  // Query every guest 4 KiB page, including a partial final page.
++  for (uint64_t at = p; at < uint64_t(p) + size;
++       at = (at & ~uint64_t(4095)) + 4096) {
++    if (!g_proc->mem.IsCommitted(uint32_t(at))) return false;
++    unsigned prot = unsigned(g_proc->mem.QueryProt(uint32_t(at)));
++    if (!(prot & (write ? 2u : 1u))) return false;
++  }
++  lazy::Touch(p, size);
++  return true;
++}
++bool LanReady() {
++  std::lock_guard<std::mutex> lock(lan_mu);
++  if (lan_refs) return true;
++  WsaFail(10093); return false;
++}
++std::shared_ptr<LanSocket> LanGet(uint32_t handle) {
++  std::lock_guard<std::mutex> lock(lan_mu);
++  if (!lan_refs) { WsaFail(10093); return {}; }
++  auto it = lan_sockets.find(handle);
++  if (it == lan_sockets.end()) { WsaFail(10038); return {}; }
++  return it->second;
++}
++uint32_t LanAdopt(int fd) {
++  if (fd < 0) return WsaFail(WsaErrno(errno));
++  auto socket = std::make_shared<LanSocket>(fd);
++#ifdef SO_NOSIGPIPE
++  int yes = 1; ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
++#endif
++  std::lock_guard<std::mutex> lock(lan_mu);
++  if (!lan_refs) return WsaFail(10093);
++  if (lan_sockets.size() >= kMaxLanSockets || lan_next == kSocketError) return WsaFail(10024);
++  uint32_t id = lan_next++;
++  lan_sockets.emplace(id, std::move(socket)); return id;
++}
++bool LanAddress(uint32_t p, uint32_t size, sockaddr_in& address) {
++  if (int32_t(size) < 16 || !LanRange(p, 16, false)) { WsaFail(10014); return false; }
++  if (Rd16(p) != 2) { WsaFail(10047); return false; }
++  address = {};
++#ifdef __APPLE__
++  address.sin_len = sizeof(address);
++#endif
++  address.sin_family = AF_INET;
++  address.sin_port = Rd16(p + 2); address.sin_addr.s_addr = Rd32(p + 4); return true;
++}
++bool LanOutputAddress(uint32_t p, uint32_t sizep) {
++  if (!LanRange(sizep, 4, true) || int32_t(Rd32(sizep)) < 16 || !LanRange(p, 16, true)) {
++    WsaFail(10014); return false;
++  }
++  return true;
++}
++void LanStoreAddress(uint32_t p, uint32_t sizep, const sockaddr_in& address) {
++  std::memset(GPtr(p), 0, 16); Wr16(p, 2); Wr16(p + 2, address.sin_port);
++  Wr32(p + 4, address.sin_addr.s_addr); Wr32(sizep, 16);
++}
++bool LanFlags(uint32_t guest, int& flags) {
++  if (guest & ~7u) { WsaFail(10045); return false; }
++  flags = (guest & 1 ? MSG_OOB : 0) | (guest & 2 ? MSG_PEEK : 0) | (guest & 4 ? MSG_DONTROUTE : 0);
++  return true;
++}
++
++HLE_NAMED("wsock32.dll", "#23", socket, 3) {
++  if (!LanReady()) return kSocketError;
++  if (Arg(c, 0) != 2) return WsaFail(10047);
++  int type = int(Arg(c, 1)), protocol = int(Arg(c, 2));
++  if (type != 1 && type != 2) return WsaFail(10044);
++  if (protocol != 0 && protocol != 6 && protocol != 17) return WsaFail(10043);
++  return LanAdopt(::socket(AF_INET, type == 1 ? SOCK_STREAM : SOCK_DGRAM, protocol));
++}
++HLE_NAMED("wsock32.dll", "#3", closesocket, 1) {
++  std::shared_ptr<LanSocket> socket;
++  {
++    std::lock_guard<std::mutex> lock(lan_mu);
++    if (!lan_refs) return WsaFail(10093);
++    auto it = lan_sockets.find(Arg(c, 0));
++    if (it == lan_sockets.end()) return WsaFail(10038);
++    socket = it->second; lan_sockets.erase(it);
++  }
++  // Wake in-flight operations; their leases keep the fd from being reused.
++  ::shutdown(socket->fd, SHUT_RDWR); return 0;
++}
++HLE_NAMED("wsock32.dll", "#2", bind, 3) {
++  auto s = LanGet(Arg(c, 0)); if (!s) return kSocketError;
++  sockaddr_in a; if (!LanAddress(Arg(c, 1), Arg(c, 2), a)) return kSocketError;
++  return WsaResult(::bind(s->fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)));
++}
++HLE_NAMED("wsock32.dll", "#4", connect, 3) {
++  auto s = LanGet(Arg(c, 0)); if (!s) return kSocketError;
++  sockaddr_in a; if (!LanAddress(Arg(c, 1), Arg(c, 2), a)) return kSocketError;
++  int r = ::connect(s->fd, reinterpret_cast<sockaddr*>(&a), sizeof(a));
++  // Winsock reports a nonblocking connect in progress as WSAEWOULDBLOCK.
++  if (r < 0 && errno == EINPROGRESS) {
++    s->connecting.store(true); return WsaFail(10035);
++  }
++  if (r == 0) s->connecting.store(false);
++  return WsaResult(r);
++}
++HLE_NAMED("wsock32.dll", "#13", listen, 2) {
++  auto s = LanGet(Arg(c, 0)); if (!s) return kSocketError;
++  return WsaResult(::listen(s->fd, int32_t(Arg(c, 1))));
++}
++HLE_NAMED("wsock32.dll", "#1", accept, 3) {
++  auto s = LanGet(Arg(c, 0)); if (!s) return kSocketError;
++  uint32_t p = Arg(c, 1), len = Arg(c, 2);
++  if (p && !LanOutputAddress(p, len)) return kSocketError;
++  sockaddr_in a{}; socklen_t n = sizeof(a);
++  int fd = ::accept(s->fd, reinterpret_cast<sockaddr*>(&a), &n);
++  if (fd < 0) return WsaFail(WsaErrno(errno));
++  // Windows accept inherits the listener's blocking mode (Darwin does too;
++  // Linux does not). Set it explicitly for portable runtime behaviour.
++  int mode = ::fcntl(s->fd, F_GETFL, 0);
++  if (mode < 0 || ::fcntl(fd, F_SETFL, mode & O_NONBLOCK) < 0) {
++    int error = errno; ::close(fd); return WsaFail(WsaErrno(error));
++  }
++  uint32_t h = LanAdopt(fd);
++  if (h != kSocketError && p) LanStoreAddress(p, len, a);
++  return h;
++}
++uint32_t LanGetName(Ctx& c, bool peer) {
++  auto s = LanGet(Arg(c, 0)); if (!s) return kSocketError;
++  uint32_t p = Arg(c, 1), len = Arg(c, 2);
++  if (!LanOutputAddress(p, len)) return kSocketError;
++  sockaddr_in a{}; socklen_t n = sizeof(a);
++  int r = peer ? ::getpeername(s->fd, reinterpret_cast<sockaddr*>(&a), &n)
++               : ::getsockname(s->fd, reinterpret_cast<sockaddr*>(&a), &n);
++  if (r < 0) return WsaFail(WsaErrno(errno));
++  LanStoreAddress(p, len, a); return 0;
++}
++HLE_NAMED("wsock32.dll", "#5", getpeername, 3) { return LanGetName(c, true); }
++HLE_NAMED("wsock32.dll", "#6", getsockname, 3) { return LanGetName(c, false); }
++HLE_NAMED("wsock32.dll", "#12", ioctlsocket, 3) {
++  auto s = LanGet(Arg(c, 0)); if (!s) return kSocketError;
++  uint32_t p = Arg(c, 2); if (!LanRange(p, 4, true)) return WsaFail(10014);
++  if (Arg(c, 1) == 0x8004667eu) {
++    int flags = ::fcntl(s->fd, F_GETFL, 0); if (flags < 0) return WsaFail(WsaErrno(errno));
++    return WsaResult(::fcntl(s->fd, F_SETFL, Rd32(p) ? flags | O_NONBLOCK : flags & ~O_NONBLOCK));
++  }
++  unsigned long cmd;
++  if (Arg(c, 1) == 0x4004667fu) cmd = FIONREAD;
++  else if (Arg(c, 1) == 0x40047307u) cmd = SIOCATMARK;
++  else return WsaFail(10022);
++  int value = 0; int r = ::ioctl(s->fd, cmd, &value);
++  if (r >= 0) Wr32(p, uint32_t(value)); return WsaResult(r);
++}
++uint32_t LanSend(Ctx& c, bool to) {
++  auto s = LanGet(Arg(c, 0)); if (!s) return kSocketError;
++  uint32_t p = Arg(c, 1), n = Arg(c, 2); int flags;
++  if (int32_t(n) < 0) return WsaFail(10022);
++  if (!LanRange(p, n, false)) return WsaFail(10014);
++  if (!LanFlags(Arg(c, 3), flags)) return kSocketError;
++#ifdef MSG_NOSIGNAL
++  flags |= MSG_NOSIGNAL;
++#endif
++  sockaddr_in a{};
++  if (to && !LanAddress(Arg(c, 4), Arg(c, 5), a)) return kSocketError;
++  if (to && a.sin_addr.s_addr == INADDR_BROADCAST) {
++    std::vector<uint32_t> peers;
++    if (!ParseLanPeers(std::getenv("REFROZEN_LAN_PEERS"), peers)) return WsaFail(10022);
++    if (!peers.empty()) {
++      for (uint32_t peer : peers) {
++        a.sin_addr.s_addr = peer;
++        int r = int(::sendto(s->fd, GPtr(p), n, flags, reinterpret_cast<sockaddr*>(&a), sizeof(a)));
++        if (r < 0) return WsaFail(WsaErrno(errno));
++        if (uint32_t(r) != n) return WsaFail(10040);
++      }
++      return n;
++    }
++  }
++  return WsaResult(int(to ? ::sendto(s->fd, GPtr(p), n, flags, reinterpret_cast<sockaddr*>(&a), sizeof(a))
++                          : ::send(s->fd, GPtr(p), n, flags)));
++}
++HLE_NAMED("wsock32.dll", "#19", send, 4) { return LanSend(c, false); }
++HLE_NAMED("wsock32.dll", "#20", sendto, 6) { return LanSend(c, true); }
++uint32_t LanRecv(Ctx& c, bool from) {
++  auto s = LanGet(Arg(c, 0)); if (!s) return kSocketError;
++  uint32_t p = Arg(c, 1), n = Arg(c, 2); int flags;
++  if (int32_t(n) < 0) return WsaFail(10022);
++  if (!LanRange(p, n, true)) return WsaFail(10014);
++  if (!LanFlags(Arg(c, 3), flags)) return kSocketError;
++  uint32_t out = from ? Arg(c, 4) : 0, len = from ? Arg(c, 5) : 0;
++  if (out && !LanOutputAddress(out, len)) return kSocketError;
++  sockaddr_in a{}; iovec io{GPtr(p), n}; msghdr message{};
++  message.msg_name = &a; message.msg_namelen = sizeof(a);
++  message.msg_iov = &io; message.msg_iovlen = 1;
++  int r = int(::recvmsg(s->fd, &message, flags));
++  if (r < 0) return WsaFail(WsaErrno(errno));
++  if (out) LanStoreAddress(out, len, a);
++  if (message.msg_flags & MSG_TRUNC) return WsaFail(10040);
++  return uint32_t(r);
++}
++HLE_NAMED("wsock32.dll", "#16", recv, 4) { return LanRecv(c, false); }
++HLE_NAMED("wsock32.dll", "#17", recvfrom, 6) { return LanRecv(c, true); }
++HLE_NAMED("wsock32.dll", "#22", shutdown, 2) {
++  auto s = LanGet(Arg(c, 0)); if (!s) return kSocketError;
++  if (Arg(c, 1) > 2) return WsaFail(10022);
++  const int how[] = {SHUT_RD, SHUT_WR, SHUT_RDWR};
++  return WsaResult(::shutdown(s->fd, how[Arg(c, 1)]));
++}
++// Win32 fd_set is { uint32 count; uint32 handles[64]; }, not a bitset.
++HLE_NAMED("wsock32.dll", "#18", select, 5) {
++  if (!LanReady()) return kSocketError;
++  struct Item { uint32_t handle; std::shared_ptr<LanSocket> socket; pollfd poll; bool connectFailed=false; };
++  std::vector<Item> items;
++  std::vector<uint32_t> lists[3];
++  const short events[] = {POLLIN, POLLOUT, POLLPRI};
++  bool nonempty = false;
++  for (int k = 0; k < 3; ++k) {
++    uint32_t p = Arg(c, k + 1); if (!p) continue;
++    if (!LanRange(p, 4, true)) return WsaFail(10014);
++    uint32_t n = Rd32(p); if (n > 64) return WsaFail(10022);
++    if (!LanRange(p, 4 + n * 4, true)) return WsaFail(10014);
++    nonempty |= n != 0;
++    for (uint32_t i = 0; i < n; ++i) {
++      uint32_t handle = Rd32(p + 4 + i * 4);
++      auto socket = LanGet(handle); if (!socket) return kSocketError;
++      lists[k].push_back(handle);
++      auto it = std::find_if(items.begin(), items.end(), [handle](const Item& x) { return x.handle == handle; });
++      if (it != items.end()) it->poll.events |= events[k];
++      else items.push_back({handle, socket, {socket->fd, events[k], 0}});
++    }
++  }
++  if (!nonempty) return WsaFail(10022);
++  int timeout = -1; uint32_t tv = Arg(c, 4);
++  if (tv) {
++    if (!LanRange(tv, 8, false)) return WsaFail(10014);
++    int32_t seconds = int32_t(Rd32(tv)), micros = int32_t(Rd32(tv + 4));
++    if (seconds < 0 || micros < 0 || micros >= 1000000) return WsaFail(10022);
++    int64_t ms = int64_t(seconds) * 1000 + (micros + 999) / 1000;
++    timeout = int(std::min<int64_t>(ms, INT_MAX));
++  }
++  std::vector<pollfd> fds; for (auto& item : items) fds.push_back(item.poll);
++  int r = ::poll(fds.data(), nfds_t(fds.size()), timeout);
++  if (r < 0) return WsaFail(WsaErrno(errno));
++  for (auto& fd : fds) if (fd.revents & POLLNVAL) return WsaFail(10038);
++  for (size_t i = 0; i < items.size(); ++i) {
++    auto& item = items[i];
++    if (item.socket->connecting.load()) {
++      // Winsock puts failed nonblocking connects in exceptfds, whereas BSD
++      // poll commonly includes POLLOUT as well. Do not query SO_ERROR here:
++      // that would consume the error before the guest can inspect it.
++      item.connectFailed = (fds[i].revents & (POLLERR | POLLHUP)) != 0;
++      if (!item.connectFailed && (fds[i].revents & POLLOUT)) item.socket->connecting.store(false);
++    }
++  }
++  uint32_t total = 0;
++  for (int k = 0; k < 3; ++k) {
++    uint32_t p = Arg(c, k + 1); if (!p) continue;
++    uint32_t count = 0;
++    for (uint32_t handle : lists[k]) {
++      auto it = std::find_if(items.begin(), items.end(), [handle](const Item& x) { return x.handle == handle; });
++      short ready = fds[size_t(it - items.begin())].revents;
++      bool selected = k == 0 ? !it->connectFailed && (ready & (POLLIN | POLLHUP | POLLERR)) != 0 :
++                      k == 1 ? !it->connectFailed && (ready & POLLOUT) != 0 :
++                               it->connectFailed || (ready & POLLPRI) != 0;
++      if (selected) Wr32(p + 4 + count++ * 4, handle);
++    }
++    Wr32(p, count); total += count;
++  }
++  return total;
++}
++bool LanOption(uint32_t level, uint32_t option, int& hostlevel, int& hostoption) {
++  if (level == 6 && option == 1) { hostlevel = IPPROTO_TCP; hostoption = TCP_NODELAY; return true; }
++  if (level != 0xffffu) { WsaFail(10042); return false; }
++  hostlevel = SOL_SOCKET;
++  switch (option) {
++    case 1: hostoption = SO_DEBUG; break; case 4: hostoption = SO_REUSEADDR; break;
++    case 8: hostoption = SO_KEEPALIVE; break; case 0x10: hostoption = SO_DONTROUTE; break;
++    case 0x20: hostoption = SO_BROADCAST; break; case 0x80: hostoption = SO_LINGER; break;
++    case 0x100: hostoption = SO_OOBINLINE; break;
++    case 0x1001: hostoption = SO_SNDBUF; break; case 0x1002: hostoption = SO_RCVBUF; break;
++    case 0x1007: hostoption = SO_ERROR; break; case 0x1008: hostoption = SO_TYPE; break;
++    default: WsaFail(10042); return false;
++  }
++  return true;
++}
++HLE_NAMED("wsock32.dll", "#21", setsockopt, 5) {
++  auto s = LanGet(Arg(c, 0)); if (!s) return kSocketError;
++  int level, option; if (!LanOption(Arg(c, 1), Arg(c, 2), level, option)) return kSocketError;
++  uint32_t p = Arg(c, 3), n = Arg(c, 4);
++  if (int32_t(n) < 4 || !LanRange(p, 4, false)) return WsaFail(10014);
++  if (option == SO_LINGER) {
++    linger v{int(Rd16(p)), int(Rd16(p + 2))};
++    return WsaResult(::setsockopt(s->fd, level, option, &v, sizeof(v)));
++  }
++  int v = int32_t(Rd32(p)); return WsaResult(::setsockopt(s->fd, level, option, &v, sizeof(v)));
++}
++HLE_NAMED("wsock32.dll", "#7", getsockopt, 5) {
++  auto s = LanGet(Arg(c, 0)); if (!s) return kSocketError;
++  int level, option; if (!LanOption(Arg(c, 1), Arg(c, 2), level, option)) return kSocketError;
++  uint32_t p = Arg(c, 3), np = Arg(c, 4);
++  if (!LanRange(np, 4, true) || int32_t(Rd32(np)) < 4 || !LanRange(p, 4, true)) return WsaFail(10014);
++  if (option == SO_LINGER) {
++    linger v{}; socklen_t n = sizeof(v); int r = ::getsockopt(s->fd, level, option, &v, &n);
++    if (r < 0) return WsaFail(WsaErrno(errno));
++    Wr16(p, uint16_t(v.l_onoff)); Wr16(p + 2, uint16_t(v.l_linger));
++  } else {
++    int v = 0; socklen_t n = sizeof(v); int r = ::getsockopt(s->fd, level, option, &v, &n);
++    if (r < 0) return WsaFail(WsaErrno(errno));
++    if (level == SOL_SOCKET && (option == SO_DEBUG || option == SO_REUSEADDR ||
++        option == SO_KEEPALIVE || option == SO_DONTROUTE || option == SO_BROADCAST || option == SO_OOBINLINE)) v = v != 0;
++    if (option == SO_ERROR && v) v = WsaErrno(v);
++    if (option == SO_TYPE) v = v == SOCK_STREAM ? 1 : 2;
++    Wr32(p, uint32_t(v));
++  }
++  Wr32(np, 4); return 0;
++}
++HLE_NAMED("wsock32.dll", "#112", WSASetLastError, 1) { SetLastError(Arg(c, 0)); return 0; }
++
+ HLE_NAMED("wsock32.dll", "#115", WSAStartup, 2) {  // WSAStartup(version, WSADATA*)
+   uint32_t wsa = Arg(c, 1);
++  if (!LanRange(wsa, 400, true)) return 10014;
++  if ((Arg(c, 0) & 0xff) < 1) return 10092;
++  { std::lock_guard<std::mutex> lock(lan_mu); ++lan_refs; }
+   std::memset(GPtr(wsa), 0, 400);
+   Wr16(wsa + 0, 0x0101);
+   Wr16(wsa + 2, 0x0202);
+@@ -104,33 +470,88 @@
+   return 0;
+ }
+ 
+-HLE_NAMED("wsock32.dll", "#116", WSACleanup, 0) { return 0; }  // WSACleanup
+-
+-HLE_NAMED("wsock32.dll", "#57", gethostname, 2) {  // gethostname(buf, len)
+-  std::string n = "localhost";
+-  if (Arg(c, 1) < n.size() + 1) return 0xFFFFFFFF;
+-  PutStr(Arg(c, 0), n);
++HLE_NAMED("wsock32.dll", "#116", WSACleanup, 0) {
++  std::map<uint32_t, std::shared_ptr<LanSocket>> closed;
++  {
++    std::lock_guard<std::mutex> lock(lan_mu);
++    if (!lan_refs) return WsaFail(10093);
++    if (--lan_refs) return 0;
++    closed.swap(lan_sockets);
++  }
++  for (auto& entry : closed) ::shutdown(entry.second->fd, SHUT_RDWR);
+   return 0;
+ }
+ 
+-// gethostbyname: a static HOSTENT for 127.0.0.1, whatever the name.
++HLE_NAMED("wsock32.dll", "#57", gethostname, 2) {
++  if (!LanReady()) return kSocketError;
++  char host[256]{};
++  if (::gethostname(host, sizeof(host) - 1) < 0) return WsaFail(WsaErrno(errno));
++  uint32_t p = Arg(c, 0), n = Arg(c, 1);
++  if (int32_t(n) <= 0 || n <= std::strlen(host) || !LanRange(p, uint32_t(std::strlen(host) + 1), true))
++    return WsaFail(10014);
++  PutStr(p, host); return 0;
++}
++
+ HLE_NAMED("wsock32.dll", "#52", gethostbyname, 1) {
+-  static uint32_t hostent = 0;
+-  if (!hostent) {
+-    hostent = HeapAllocProcess(64, true);
+-    uint32_t name = hostent + 16, addr = hostent + 32, list = hostent + 40;
+-    PutStr(name, "localhost");
+-    Wr8(addr + 0, 127);
+-    Wr8(addr + 3, 1);
+-    Wr32(list, addr);
+-    Wr32(list + 4, 0);
+-    Wr32(hostent + 0, name);     // h_name
+-    Wr32(hostent + 4, list + 4); // h_aliases: empty list
+-    Wr16(hostent + 8, 2);        // h_addrtype AF_INET
+-    Wr16(hostent + 10, 4);       // h_length
+-    Wr32(hostent + 12, list);    // h_addr_list
+-  }
+-  return hostent;
++  if (!LanReady()) return 0;
++  std::string name;
++  for (uint32_t i = 0; i < 256; ++i) {
++    uint64_t at = uint64_t(Arg(c, 0)) + i;
++    if (at > UINT32_MAX || !LanRange(uint32_t(at), 1, false)) { WsaFail(10014); return 0; }
++    char v = char(*static_cast<const uint8_t*>(GPtr(uint32_t(at)))); if (!v) break; name += v;
++  }
++  if (name.size() == 256) { WsaFail(10014); return 0; }
++  if (name.empty()) { WsaFail(11001); return 0; }
++  std::vector<uint32_t> addresses;
++  char local[256]{}; ::gethostname(local, sizeof(local) - 1);
++  if (name == local) {
++    // The local LAN address must not become a synthetic 127.0.0.1. iOS
++    // host names often have no DNS A record; enumerate active IPv4 NICs.
++    ifaddrs* interfaces = nullptr;
++    if (::getifaddrs(&interfaces) == 0) {
++      for (auto* p = interfaces; p; p = p->ifa_next) {
++        if (!p->ifa_addr || p->ifa_addr->sa_family != AF_INET ||
++            !(p->ifa_flags & IFF_UP) || (p->ifa_flags & IFF_LOOPBACK)) continue;
++        auto address = reinterpret_cast<sockaddr_in*>(p->ifa_addr)->sin_addr.s_addr;
++        if (std::find(addresses.begin(), addresses.end(), address) == addresses.end()) addresses.push_back(address);
++        if (addresses.size() == 16) break;
++      }
++      ::freeifaddrs(interfaces);
++    }
++  }
++  if (addresses.empty()) {
++    addrinfo hints{}; hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM;
++    addrinfo* result = nullptr;
++    int error = ::getaddrinfo(name.c_str(), nullptr, &hints, &result);
++    if (error) { WsaFail(error == EAI_AGAIN ? 11002 : 11001); return 0; }
++    for (auto* p = result; p; p = p->ai_next) {
++      auto address = reinterpret_cast<sockaddr_in*>(p->ai_addr)->sin_addr.s_addr;
++      if (std::find(addresses.begin(), addresses.end(), address) == addresses.end()) addresses.push_back(address);
++      if (addresses.size() == 16) break;
++    }
++    ::freeaddrinfo(result);
++  }
++  if (addresses.empty()) { WsaFail(11001); return 0; }
++  // One bounded HOSTENT per guest thread, reused on its next lookup.
++  static std::mutex mu;
++  static std::map<uint32_t, uint32_t> buffers;
++  uint32_t out;
++  {
++    std::lock_guard<std::mutex> lock(mu);
++    uint32_t& buffer = buffers[CurrentThread()->tid];
++    if (!buffer) buffer = HeapAllocProcess(512, true);
++    out = buffer;
++  }
++  if (!out) { WsaFail(10055); return 0; }
++  std::memset(GPtr(out), 0, 512);
++  PutStr(out + 16, name); Wr32(out, out + 16);
++  Wr32(out + 4, out + 272); Wr16(out + 8, 2); Wr16(out + 10, 4);
++  Wr32(out + 12, out + 276);
++  for (uint32_t i = 0; i < addresses.size(); ++i) {
++    Wr32(out + 276 + i * 4, out + 344 + i * 4);
++    Wr32(out + 344 + i * 4, addresses[i]);
++  }
++  return out;
+ }
+ 
+ HLE_NAMED("wsock32.dll", "#8", htonl, 1) { return __builtin_bswap32(Arg(c, 0)); }
+diff --git a/src/runtime/hle/lan_peers.h b/src/runtime/hle/lan_peers.h
+new file mode 100644
+--- /dev/null
++++ b/src/runtime/hle/lan_peers.h
+@@ -0,0 +1,35 @@
++#pragma once
++// Explicit IPv4 peers for LAN discovery over ordinary unicast. The original
++// game's payload and reply addresses are preserved; no subnet probing.
++#include <arpa/inet.h>
++#include <algorithm>
++#include <cstring>
++#include <cstdint>
++#include <string>
++#include <vector>
++namespace recomp::hle {
++inline bool ParseLanPeers(const char* text, std::vector<uint32_t>& result) {
++  result.clear();
++  if (!text) return true;
++  if (::strnlen(text, 1025) > 1024) return false;
++  std::string input(text);
++  if (input.find_first_not_of(" \t\r\n") == std::string::npos) return true;
++  size_t at = 0;
++  do {
++    size_t end = input.find(',', at);
++    std::string item = input.substr(at, end == std::string::npos ? end : end - at);
++    size_t first = item.find_first_not_of(" \t\r\n"), last = item.find_last_not_of(" \t\r\n");
++    if (first == std::string::npos) return false;
++    item = item.substr(first, last - first + 1);
++    in_addr address{};
++    if (::inet_pton(AF_INET, item.c_str(), &address) != 1) return false;
++    uint32_t host = ntohl(address.s_addr);
++    if (host == 0 || host >= 0xe0000000u) return false;
++    if (std::find(result.begin(), result.end(), address.s_addr) == result.end()) result.push_back(address.s_addr);
++    if (result.size() > 16) return false;
++    if (end == std::string::npos) break;
++    at = end + 1;
++  } while (at <= input.size());
++  return true;
++}
++}

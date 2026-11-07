@@ -1,0 +1,37 @@
+diff --git a/src/runtime/hle/shell_net.cpp b/src/runtime/hle/shell_net.cpp
+--- a/src/runtime/hle/shell_net.cpp
++++ b/src/runtime/hle/shell_net.cpp
+@@ -328,6 +328,15 @@
+   else bytes = uint32_t(result);
+   return true;
+ }
++ssize_t LanFileReceive(int fd, uint32_t buffer, uint32_t size, int flags) {
++  iovec bytes{GPtr(buffer), size}; msghdr message{};
++  message.msg_iov = &bytes; message.msg_iovlen = 1;
++  const ssize_t result = ::recvmsg(fd, &message, flags);
++  // BSD recv silently truncates datagrams. Windows socket ReadFile must
++  // report WSAEMSGSIZE; retain the received prefix and discard the remainder.
++  if (result >= 0 && (message.msg_flags & MSG_TRUNC)) { errno = EMSGSIZE; return -1; }
++  return result;
++}
+ void LanPump(const std::shared_ptr<LanSocket>& socket, KObject* port) {
+   std::lock_guard<std::mutex> lock(socket->io_mu);
+   if (socket->closed || socket->completion_port.get() != port) return;
+@@ -343,7 +352,7 @@
+     } else {
+       ssize_t result = it->write
+           ? ::send(socket->fd, GPtr(it->buffer), it->size, MSG_DONTWAIT)
+-          : ::recv(socket->fd, GPtr(it->buffer), it->size, MSG_DONTWAIT);
++          : LanFileReceive(socket->fd, it->buffer, it->size, MSG_DONTWAIT);
+       if (result < 0 && (errno == EAGAIN || errno == EINTR)) {
+         blocked = true; ++it; continue;
+       }
+@@ -851,7 +860,7 @@
+     if (!out) { SetLastError(87); return 0; }
+     Wr32(out, 0);
+     ssize_t result = write ? ::send(socket->fd, GPtr(buffer), size, 0)
+-                           : ::recv(socket->fd, GPtr(buffer), size, 0);
++                           : LanFileReceive(socket->fd, buffer, size, 0);
+     if (result < 0) { SetLastError(WsaErrno(errno)); return 0; }
+     Wr32(out, uint32_t(result)); return 1;
+   }

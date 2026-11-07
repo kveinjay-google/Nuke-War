@@ -9,6 +9,50 @@ published vectors, the original tools' output), never from our code.
 """
 
 TESTS = {
+    "ios-diagnostic-log": "test_ios_diagnostic_log.py",
+    "ios-mouse-diagnostics": "test_ios_mouse_diagnostics.py",
+    "ios-diagnostics-ui": "test_ios_diagnostics_ui.py",
+    "ios-sign-launch-gate": "test_ios_sign_probe.py",
+    "ios-release-launch-gate": "test_ios_release_launch_gate.py",
+    "ios-release-payload": "test_ios_release_payload.py",
+    "ios-touch-joystick": "test_ios_touch_joystick.py",
+    "ios-touch-palette": "test_ios_touch_palette.py",
+    "ios-runtime-settings": "test_ios_runtime_settings.py",
+    "ios-native-text-event": "test_ios_native_text_event.py",
+    "ios-touch-text": "test_ios_touch_text.py",
+    "ios-touch-context": "test_ios_touch_context.py",
+    "ios-player-name": "test_ios_player_name.py",
+    "ios-native-message-exports": "test_ios_native_message_exports.py",
+    "ios-native-touch-callback": "test_ios_native_touch_callback.py",
+    "ios-touch-queue-provenance": "test_ios_touch_queue_provenance.py",
+    "ios-native-touch-event": "test_ios_native_touch_event.py",
+    "ios-native-touch-message": "test_ios_native_touch_message.py",
+    "ios-bc-decode": "test_ios_bc_decode.py",
+    "ios-bc-upload": "test_ios_bc_upload.py",
+    "ios-touch-persistence": "test_ios_touch_persistence.py",
+    "ios-touch-event-origin": "test_ios_touch_event_origin.py",
+    "ios-touch-picker-sampler": "test_ios_touch_picker_sampler.py",
+    "ios-host-stormlib": "test_ios_host_stormlib.py",
+    "ios-touch-target-sampler": "test_ios_touch_target_sampler.py",
+    "ios-run-bounded": "test_ios_run_bounded.py",
+    "ios-touch-mode": "test_ios_touch_mode.py",
+    "ios-import-recovery": "test_ios_import_recovery.py",
+    "ios-build-settings": "test_ios_build_settings.py",
+    "ios-game-import-ui": "test_ios_game_import_ui.py",
+    "ios-game-data-transaction": "test_ios_game_data_transaction.py",
+    "ios-game-data-prepare": "test_ios_game_data_prepare.py",
+    "ios-game-data-bridge": "test_ios_game_data_bridge.py",
+    "ios-game-data-import": "test_ios_game_data_import.py",
+    "ios-game-data": "test_ios_game_data_validation.py",
+    "ios-touch-controls": "test_ios_touch_controls.py",
+    "ios-touch-device-filter": "test_ios_touch_device_filter.py",
+    "ios-touch-preferences": "test_ios_touch_preferences_validation.py",
+    "ios-touch-chain": "test_ios_touch_chain.py",
+    "ios-game-arguments": "test_ios_game_arguments.py",
+    "ios-critical-section": "test_ios_critical_section.py",
+    "ios-stack": "test_ios_stack.py",
+    "ios-fault-boundary": "test_ios_fault_boundary.py",
+    "ui-language": "test_win32_ui_language.py",
     "loader": "test_loader.py",
     "lifter": "test_lifter_patches.py",
     "font": "test_font_keydata.py",
@@ -62,6 +106,359 @@ MAIN = "src/main.cpp"
 SETUP = "app/setup/Core.swift"
 
 MUTANTS = [
+    dict(id="IOS-SLG1", milestone="IOS", area="local signing launch gate", file="scripts/ios/sign_probe.py", test="ios-sign-launch-gate",
+         fault="local full game signing skips shared launch validation", old="gate.validate_launch_stamp(app)", new="pass", expect="FAIL sign-game-launch-gate"),
+    dict(id="IOS-SLG2", milestone="IOS", area="local signing launch gate", file="scripts/ios/sign_probe.py", test="ios-sign-launch-gate",
+         fault="signing CLI reads profile before rejecting pending game", old="        validate_full_game_launch(app, info)\n", new="        pass\n", expect="FAIL sign-pending-before-tools"),
+    dict(id="IOS-RLG1", milestone="IOS", area="release launch gate", file="scripts/ios/package_testflight.py", test="ios-release-launch-gate",
+         fault="package ignores pending launch permission", old="if stamp.get('host_preflight_passed') is not True:", new="if False:", expect="release-stamp-host_preflight_passed"),
+    dict(id="IOS-RLG2", milestone="IOS", area="release launch gate", file="scripts/ios/package_testflight.py", test="ios-release-launch-gate",
+         fault="package accepts pending scope", old="if not isinstance(scope, str) or scope.strip() in ('', 'pending', 'unspecified'):", new="if False:", expect="release-stamp-host_preflight_scope"),
+    dict(id="IOS-RLG3", milestone="IOS", area="release launch gate", file="scripts/ios/package_testflight.py", test="ios-release-launch-gate",
+         fault="packaging omits launch stamp validation", old="launch_stamp = validate_launch_stamp(a.app)", new="launch_stamp = {}", expect="release-pending-before-tools"),
+    dict(id="IOS-RLG4", milestone="IOS", area="release payload", file="scripts/ios/package_testflight.py", test="ios-release-payload",
+         fault="package rejects authored touch atlases", old="'embedded.mobileprovision', 'TouchArt'", new="'embedded.mobileprovision'", expect="FAIL release accepts authored racial atlases"),
+    dict(id="IOS-RLG5", milestone="IOS", area="release payload", file="scripts/ios/package_testflight.py", test="ios-release-payload",
+         fault="package accepts extra touch files", old="{f.name for f in art.iterdir()} == expected", new="expected <= {f.name for f in art.iterdir()}", expect="FAIL release rejects unlisted touch assets"),
+    dict(id="IOS-RLG6", milestone="IOS", area="release payload", file="scripts/ios/package_testflight.py", test="ios-release-payload",
+         fault="package accepts replaced atlas contents", old="hashlib.sha256(file.read_bytes()).digest() == hashlib.sha256(authored.read_bytes()).digest()", new="True", expect="FAIL release rejects replaced touch atlas"),
+    dict(id="IOS-RLG7", milestone="IOS", area="release payload", file="scripts/ios/package_testflight.py", test="ios-release-payload",
+         fault="package accepts original PE at root", old="assert {x.name for x in app.iterdir()} <= allowed,", new="assert True,", expect="FAIL release rejects unexpected bundle entry"),
+    dict(id="IOS-CAM1", milestone="IOS", area="camera stick analog mapping", file="platform/ios/game/TouchControls.mm", test="ios-touch-event-origin",
+         fault="right stick moves camera left", old="SetCameraStick(stick.displacement.x,stick.displacement.y);", new="SetCameraStick(-stick.displacement.x,stick.displacement.y);", expect="joystick right publishes analog sample"),
+    dict(id="IOS-CAM2", milestone="IOS", area="camera stick panel release", file="platform/ios/game/TouchControls.mm", test="ios-touch-event-origin",
+         fault="opening settings leaves stick direction held", old="if(self.editingLayout||self.panel||self.collapsed||self.hidden)", new="if(self.editingLayout||self.collapsed||self.hidden)", expect="joystick panel collapse or hide releases held direction"),
+    dict(id="IOS-CAT1", milestone="IOS", area="joystick dead zone", file="platform/ios/game/TouchJoystickModel.h", test="ios-touch-joystick",
+         fault="small motion moves camera", old="if(length<.22)", new="if(length<.01)", expect="joystick deadzone"),
+    dict(id="IOS-CAT2", milestone="IOS", area="joystick cancellation", file="platform/ios/game/TouchJoystickModel.h", test="ios-touch-joystick",
+         fault="cancel leaves held key", old="cancel(){return transition(0);}", new="cancel(){return {};}", expect="joystick cancel releases key"),
+    dict(id="IOS-CAT3", milestone="IOS", area="invalid joystick samples", file="platform/ios/game/TouchJoystickModel.h", test="ios-touch-joystick",
+         fault="invalid sample leaves held key", old="if(!std::isfinite(point.x)||!std::isfinite(point.y))return cancel();", new="if(!std::isfinite(point.x)||!std::isfinite(point.y))return {};", expect="invalid joystick sample releases key"),
+    dict(id="IOS-CAT4", milestone="IOS", area="palette group activation", file="platform/ios/game/TouchControls.mm", test="ios-touch-palette",
+         fault="reserve addition does not enable group", old="if(visible&&![self groupVisible:action->group])", new="if(false&&visible&&![self groupVisible:action->group])", expect="reserved control enables its group"),
+    dict(id="IOS-CAT5", milestone="IOS", area="reserve neighbor isolation", file="platform/ios/game/TouchControls.mm", test="ios-touch-palette",
+         fault="reserve addition exposes neighbors", old='if(a.group==action->group)self.preferences[@"hiddenIcons"][@(a.ident)]=@YES;', new='if(false&&a.group==action->group)self.preferences[@"hiddenIcons"][@(a.ident)]=@YES;', expect="adding control leaves reserve neighbors hidden"),
+
+    dict(id="IOS-RTS1", milestone="IOS", area="relative mouse inversion", file="tools/x86recomp/src/runtime/hle/native_runtime_options.h", test="ios-runtime-settings",
+         fault="mouse inversion ignored", old="return !touch&&nativeMouseInvertY.load", new="return (!touch&&false)&&nativeMouseInvertY.load", expect="inverted mouse positive"),
+    dict(id="IOS-RTS2", milestone="IOS", area="touch inversion boundary", file="tools/x86recomp/src/runtime/hle/native_runtime_options.h", test="ios-runtime-settings",
+         fault="touch is inverted", old="return !touch&&nativeMouseInvertY.load", new="(void)touch; return nativeMouseInvertY.load", expect="touch direction preserved"),
+    dict(id="IOS-RTS3", milestone="IOS", area="present telemetry", file="tools/x86recomp/src/runtime/hle/native_runtime_options.h", test="ios-runtime-settings",
+         fault="present count frozen", old="nativePresentedFrames.fetch_add(1,", new="nativePresentedFrames.fetch_add(0,", expect="present count"),
+    dict(id="IOS-RTS4", milestone="IOS", area="elapsed FPS", file="platform/ios/game/PerformanceStats.h", test="ios-runtime-settings",
+         fault="FPS ignores elapsed interval", old="double(frames-frames_)/(now-time_)", new="double(frames-frames_)", expect="elapsed frame and CPU rates"),
+    dict(id="IOS-RTS5", milestone="IOS", area="process CPU percentage", file="platform/ios/game/PerformanceStats.h", test="ios-runtime-settings",
+         fault="CPU is a fraction instead of percent", old="100*(cpu-cpu_)/(now-time_)", new="(cpu-cpu_)/(now-time_)", expect="elapsed frame and CPU rates"),
+    dict(id="IOS-RTS6", milestone="IOS", area="production mouse handler inversion", file="tools/x86recomp/src/runtime/hle/user32_window.cpp", test="ios-touch-chain",
+         fault="guest pointer bypasses inversion", old="fy += relative_y;", new="fy += e.motion.yrel;", expect="inverted physical relative mouse"),
+    dict(id="IOS-RTS7", milestone="IOS", area="DirectInput inversion", file="tools/x86recomp/src/runtime/hle/user32_window.cpp", test="ios-touch-chain",
+         fault="raw input bypasses inversion", old="ry += relative_y;", new="ry += e.motion.yrel;", expect="inverted physical raw deltas"),
+
+    dict(id="IOS-RTS8", milestone="IOS", area="total CPU capacity", file="platform/ios/game/PerformanceStats.h", test="ios-runtime-settings", fault="per-core CPU restored", old="/(now-time_)/processors", new="/(now-time_)", expect="elapsed frame and CPU rates"),
+    dict(id="IOS-RTS9", milestone="IOS", area="CPU snapshot", file="platform/ios/game/ProcessStats.h", test="ios-runtime-settings", fault="CPU counter frozen", old="(double(cpu.total_user)+double(cpu.total_system))", new="(0.0)", expect="CPU snapshot advances with real work"),
+    # All owned selections now enter the right picker (including hero items).
+    # This fault is observed at the later structure/tree routing decision.
+    dict(id="IOS-RALLY1", milestone="IOS", area="resource rally", file="platform/ios/game/TouchContext.h", test="ios-touch-context", fault="structures cannot rally to resources", old="resourceCommander=worker||structure", new="resourceCommander=worker||(structure&&false)", expect="structure tree rally uses original command"),
+    dict(id="IOS-RALLY2", milestone="IOS", area="tree rally", file="platform/ios/game/TouchContext.h", test="ios-touch-context", fault="tree target becomes selection", old="if(vt==0x6F92EAF4)return resourceCommander;", new="if(vt==0x6F92EAF4)return worker;", expect="structure tree rally uses original command"),
+    dict(id="IOS-RALLY3", milestone="IOS", area="mine rally", file="platform/ios/game/TouchContext.h", test="ios-touch-context", fault="mine target becomes selection", old="if(resourceCommander&&(flags&0x20000))return true;", new="if(worker&&(flags&0x20000))return true;", expect="structure mine rally uses original command"),
+    dict(id="IOS-NAME1", milestone="IOS", area="profile default", file="platform/ios/game/PlayerName.h", test="ios-player-name", fault="old spaced default", old='defaultPlayerName="NukeHour"', new='defaultPlayerName="Nuke Hour"', expect="NukeHour"),
+    dict(id="IOS-NAME2", milestone="IOS", area="legacy registry", file="platform/ios/game/PlayerName.h", test="ios-player-name", fault="skip blank legacy name", old='value=="1\\t00"', new='value=="not-blank"', expect="updated"),
+    dict(id="IOS-NAME3", milestone="IOS", area="preserve custom name", file="platform/ios/game/PlayerName.h", test="ios-player-name", fault="overwrite custom names", old='if(value=="1\\t00"', new='if(true||value=="1\\t00"', expect="playerRegistry"),
+    dict(id="IOS-NAME4", milestone="IOS", area="migration persistence", file="platform/ios/game/PlayerName.h", test="ios-player-name", fault="no atomic registry update", old="std::filesystem::rename(temp,file,error);", new="error=std::make_error_code(std::errc::permission_denied);", expect="migratePlayerName"),
+
+    dict(id="IOS-THERMAL1", milestone="IOS", area="system thermal policy", file="platform/ios/game/DisplayPolicy.h", test="ios-touch-controls", fault="restore application 30 FPS cap", old="inline int thermalFrameLimit(long /*state*/) { return 0; }", new="inline int thermalFrameLimit(long /*state*/) { return 30; }", expect="system manages thermal pressure without app frame cap"),
+    dict(id="IOS-BUILD1", milestone="IOS", area="worker assist building", file="platform/ios/game/TouchContext.h", test="ios-touch-context", fault="select own buildings instead of assist", old="if(owner==slot)return worker&&(flags&0x10000);", new="if(owner==slot)return false;", expect="worker own structure uses original build repair order"),
+    dict(id="IOS-BUILD2", milestone="IOS", area="worker assist guard", file="platform/ios/game/TouchContext.h", test="ios-touch-context", fault="heroes order own buildings", old="if(owner==slot)return worker&&(flags&0x10000);", new="if(owner==slot)return flags&0x10000;", expect="hero own structure remains selection"),
+    dict(id="IOS-BUILD3", milestone="IOS", area="worker structure guard", file="platform/ios/game/TouchContext.h", test="ios-touch-context", fault="workers command all own units", old="if(owner==slot)return worker&&(flags&0x10000);", new="if(owner==slot)return worker;", expect="fresh friendly target rejected"),
+    dict(id="IOS-WAKE1", milestone="IOS", area="foreground display wake", file="platform/ios/game/DisplayPolicy.h", test="ios-touch-controls", fault="allow foreground idle dim", old="return installed&&active;", new="return installed&&!active;", expect="active game keeps display awake"),
+    dict(id="IOS-GROUND1", milestone="IOS", area="terrain touch order", file="platform/ios/game/TouchGameTarget.cpp", test="ios-touch-context", fault="omit terrain authorization", old="(c.eax==2 && refrozen::ios::contextOrder(read,0,false,true))", new="false", expect="owned hero ground tap dispatches original right move"),
+
+    dict(id="IOS-GA1", milestone="IOS", area="host launch delimiter", file="platform/ios/game/GameArguments.h", test="ios-game-arguments", fault="launcher delimiter forwarded to guest", old='    if (i == 1 && value == "--") continue;', new='    if (i < 0 && value == "--") continue;', expect="launcher delimiter omitted"),
+    dict(id="IOS-GA2", milestone="IOS", area="guest argument preservation", file="platform/ios/game/GameArguments.h", test="ios-game-arguments", fault="internal guest separator stripped", old='    if (i == 1 && value == "--") continue;', new='    if (value == "--") continue;', expect="internal separator preserved"),
+    dict(id="IOS-CTX10", milestone="IOS", area="complete native tree picker filters", file="platform/ios/game/TouchGameTarget.cpp", test="ios-touch-context", fault="retain additional left selection filter bit4", old="flags&~0x24u", new="flags&~0x20u", expect="native worker tree picker includes destructibles"),
+    dict(id="IOS-CTX9", milestone="IOS", area="native tree picker", file="platform/ios/game/TouchGameTarget.cpp", test="ios-touch-context", fault="keep left destructible exclusion", old="flags&~0x24u", new="flags", expect="native worker tree picker includes destructibles"),
+    dict(id="IOS-CTX8", milestone="IOS", area="cached raw right branch", file="platform/ios/game/TouchGameTarget.cpp", test="ios-touch-context", fault="keep left ground fallback", old="c.ebx=1;", new="c.ebx=0;", expect="single original right call and return ABI"),
+    dict(id="IOS-CTX4", milestone="IOS", area="native context provenance", file="platform/ios/game/TouchGameTarget.cpp", test="ios-touch-context", fault="order physical mouse taps", old="if(frame->token && frame->button==1 && (frame->target || c.eax==2) && !frame->consumed)", new="if(frame->button==1 && (frame->target || c.eax==2) && !frame->consumed)", expect="untagged physical left unaffected"),
+    dict(id="IOS-CTX5", milestone="IOS", area="fresh target", file="platform/ios/game/TouchGameTarget.cpp", test="ios-touch-context", fault="reuse mine for friendly tap", old="contextOrder(read,frame->target)", new="contextOrder(read,0x5000)", expect="fresh friendly target rejected"),
+    dict(id="IOS-CTX6", milestone="IOS", area="event restoration", file="platform/ios/game/TouchGameTarget.cpp", test="ios-touch-context", fault="leave raw event modified", old="if(frame.translated) Wr32(frame.event+0x14,frame.button);", new="if(false) Wr32(frame.event+0x14,frame.button);", expect="event restored on return"),
+    dict(id="IOS-CTX7", milestone="IOS", area="modal guard", file="platform/ios/game/TouchGameTarget.cpp", test="ios-touch-context", fault="order in target mode", old="refrozen::ios::normalSelectionMode(read) && (refrozen::ios::contextOrder(read,frame->target)", new="true && (refrozen::ios::contextOrder(read,frame->target)", expect="modal target dispatch preserved"),
+
+    dict(id="IOS-CTX1", milestone="IOS", area="context resource", file="platform/ios/game/TouchContext.h", test="ios-touch-context", fault="omit resource routing", old="if(resourceCommander&&(flags&0x20000))return true;", new="if(false)return true;", expect="worker mine contextual order"),
+    dict(id="IOS-CTX2", milestone="IOS", area="context owner", file="platform/ios/game/TouchContext.h", test="ios-touch-context", fault="order unowned selection", old="if(owner!=slot)continue;", new="if(false)continue;", expect="unowned selection never orders"),
+    dict(id="IOS-CTX3", milestone="IOS", area="context alliance", file="platform/ios/game/TouchContext.h", test="ios-touch-context", fault="attack allies", old="return !(mask&(1u<<owner));", new="return true;", expect="allied selects"),
+
+    {'id': 'IOS-NCB4', 'milestone': 'IOS', 'area': 'native callback thread isolation', 'file': 'tools/x86recomp/src/runtime/process.cpp', 'test': 'ios-native-touch-callback', 'fault': 'shared source across guest threads', 'old': 'namespace { thread_local uint64_t current_native_touch_token = 0; }', 'new': 'namespace { uint64_t current_native_touch_token = 0; }', 'expect': 'other thread starts without source'},
+    {'id': 'IOS-NMW3', 'milestone': 'IOS', 'area': 'native callback wiring', 'file': 'tools/x86recomp/src/runtime/hle/user32_window.cpp', 'test': 'ios-native-touch-message', 'fault': 'IOS-NMW3', 'old': 'msg == WM_LBUTTONDOWN ? token : 0', 'new': 'msg == WM_LBUTTONDOWN ? (static_cast<void>(token),0) : 0', 'expect': 'actual Dispatch passes exported source to window callback'},
+    {'id': 'IOS-NMW2', 'milestone': 'IOS', 'area': 'native callback wiring', 'file': 'tools/x86recomp/src/runtime/hle/user32_window.cpp', 'test': 'ios-native-touch-message', 'fault': 'IOS-NMW2', 'old': 'exports.publish(va, words, m.native_touch_token);', 'new': 'exports.publish(va, words, 0);', 'expect': 'production PutMsg exports native identity'},
+    {'id': 'IOS-NMW1', 'milestone': 'IOS', 'area': 'native callback wiring', 'file': 'tools/x86recomp/src/runtime/hle/user32_window.cpp', 'test': 'ios-native-touch-message', 'fault': 'IOS-NMW1', 'old': 'stored.native_completed_tap ? queue.exports.mint() : 0', 'new': '0', 'expect': 'queued native input has stable identity'},
+    {'id': 'IOS-NCB3', 'milestone': 'IOS', 'area': 'native callback wiring', 'file': 'tools/x86recomp/src/runtime/process.cpp', 'test': 'ios-native-touch-callback', 'fault': 'IOS-NCB3', 'old': 'return CallGuestWithNativeTouch(c, va, args, 0);', 'new': 'return CallGuestWithNativeTouch(c, va, args, hle::CurrentNativeTouchToken());', 'expect': 'all default callbacks mask source'},
+    {'id': 'IOS-NCB2', 'milestone': 'IOS', 'area': 'native MSG provenance', 'file': 'tools/x86recomp/src/runtime/hle/native_touch_dispatch.h', 'test': 'ios-native-touch-callback', 'fault': 'IOS-NCB2', 'old': '~NativeTouchCallbackScope() { ExchangeNativeTouchToken(previous_); }', 'new': '~NativeTouchCallbackScope() { (void)previous_; }', 'expect': 'unknown callback restores outer source'},
+    {'id': 'IOS-NCB1', 'milestone': 'IOS', 'area': 'native MSG provenance', 'file': 'tools/x86recomp/src/runtime/hle/native_touch_dispatch.h', 'test': 'ios-native-touch-callback', 'fault': 'IOS-NCB1', 'old': '~NativeTouchCallbackScope() { ExchangeNativeTouchToken(previous_); }', 'new': '~NativeTouchCallbackScope() { ExchangeNativeTouchToken(0); (void)previous_; }', 'expect': 'unknown callback restores outer source'},
+    {'id': 'IOS-NMX5', 'milestone': 'IOS', 'area': 'native MSG provenance', 'file': 'tools/x86recomp/src/runtime/hle/native_message_exports.h', 'test': 'ios-native-message-exports', 'fault': 'IOS-NMX5', 'old': 'cursor_ = (cursor_ + 1) % capacity;', 'new': 'cursor_ = 0;', 'expect': 'all bounded slots usable'},
+    {'id': 'IOS-NMX4', 'milestone': 'IOS', 'area': 'native MSG provenance', 'file': 'tools/x86recomp/src/runtime/hle/native_message_exports.h', 'test': 'ios-native-message-exports', 'fault': 'IOS-NMX4', 'old': 'return ++next_;', 'new': 'return 1;', 'expect': 'distinct queued input identities'},
+    {'id': 'IOS-NMX3', 'milestone': 'IOS', 'area': 'native MSG provenance', 'file': 'tools/x86recomp/src/runtime/hle/native_message_exports.h', 'test': 'ios-native-message-exports', 'fault': 'IOS-NMX3', 'old': 'entry = token ? Entry{address, words, token} : Entry{};', 'new': 'if (token) entry = Entry{address, words, token};', 'expect': 'unknown export overwrites native identity'},
+    {'id': 'IOS-NMX2', 'milestone': 'IOS', 'area': 'native MSG provenance', 'file': 'tools/x86recomp/src/runtime/hle/native_message_exports.h', 'test': 'ios-native-message-exports', 'fault': 'IOS-NMX2', 'old': 'if (entry.words != words)', 'new': 'if (false && entry.words != words)', 'expect': 'each changed MSG word fails closed'},
+    {'id': 'IOS-NMX1', 'milestone': 'IOS', 'area': 'native MSG provenance', 'file': 'tools/x86recomp/src/runtime/hle/native_message_exports.h', 'test': 'ios-native-message-exports', 'fault': 'IOS-NMX1', 'old': 'if (entry.address != address) continue;', 'new': 'if (false) continue;', 'expect': 'copied MSG has no native export'},
+    {'id': 'IOS-NTE1', 'milestone': 'IOS', 'area': 'explicit native gesture envelope', 'file': 'tools/x86recomp/src/runtime/hle/native_touch_event.h', 'test': 'ios-native-touch-event', 'fault': 'IOS-NTE1', 'old': 'input.type != type', 'new': 'false', 'expect': 'ordinary SDL synthesis is unknown'},
+    {'id': 'IOS-NTE2', 'milestone': 'IOS', 'area': 'explicit native gesture envelope', 'file': 'tools/x86recomp/src/runtime/hle/native_touch_event.h', 'test': 'ios-native-touch-event', 'fault': 'IOS-NTE2', 'old': 'event.button.clicks = completed_tap ? 1 : 0;', 'new': 'event.button.clicks = 1; (void)completed_tap;', 'expect': 'cancellation cannot become tap'},
+    {'id': 'IOS-NTE3', 'milestone': 'IOS', 'area': 'explicit native gesture envelope', 'file': 'tools/x86recomp/src/runtime/hle/native_touch_event.h', 'test': 'ios-native-touch-event', 'fault': 'IOS-NTE3', 'old': '*output = input;', 'new': '*output = input; output->button.x = 0;', 'expect': 'native envelope retains position and target'},
+    {'id': 'IOS-NTE4', 'milestone': 'IOS', 'area': 'explicit native gesture envelope', 'file': 'tools/x86recomp/src/runtime/hle/native_touch_event.h', 'test': 'ios-native-touch-event', 'fault': 'IOS-NTE4', 'old': '!type || !window || button', 'new': '!type || false || button', 'expect': 'destroyed window rejected'},
+    {'id': 'IOS-NTE5', 'milestone': 'IOS', 'area': 'explicit native gesture envelope', 'file': 'tools/x86recomp/src/runtime/hle/user32_window.cpp', 'test': 'ios-touch-chain', 'fault': 'IOS-NTE5', 'old': 'native_completed_tap && down && e.button.button == SDL_BUTTON_LEFT', 'new': 'true || (native_completed_tap && down && e.button.button == SDL_BUTTON_LEFT)', 'expect': 'ordinary SDL finger synthesis stays unknown'},
+    {'id': 'IOS-NTE6', 'milestone': 'IOS', 'area': 'explicit native gesture envelope', 'file': 'tools/x86recomp/src/runtime/hle/user32_window.cpp', 'test': 'ios-native-touch-message', 'fault': 'IOS-NTE6', 'old': 'g_mouse_y, native_completed_tap});', 'new': 'g_mouse_y, false}); (void)native_completed_tap;', 'expect': 'peek preserves native source'},
+    {'id': 'IOS-NTE7', 'milestone': 'IOS', 'area': 'explicit native gesture envelope', 'file': 'tools/x86recomp/src/runtime/hle/user32_window.cpp', 'test': 'ios-touch-chain', 'fault': 'IOS-NTE7', 'old': 'native_completed_tap && down && e.button.button == SDL_BUTTON_LEFT', 'new': 'native_completed_tap && (down || e.button.button == SDL_BUTTON_LEFT)', 'expect': 'native release is not a command candidate'},
+    {'id': 'IOS-NTE8', 'milestone': 'IOS', 'area': 'explicit native gesture envelope', 'file': 'tools/x86recomp/src/runtime/hle/user32_window.cpp', 'test': 'ios-touch-chain', 'fault': 'IOS-NTE8', 'old': 'native_completed_tap && down && e.button.button == SDL_BUTTON_LEFT', 'new': 'native_completed_tap && down', 'expect': 'explicit order is not reinterpreted'},
+
+    dict(id="IOS-TQP7", milestone="IOS", area="nested dispatch masking", file="platform/ios/game/TouchQueueProvenance.h", test="ios-touch-queue-provenance", fault="unknown nested callback inherits touch", old="context_.token_ = token;", new="if (token) context_.token_ = token;", expect="dispatch-unknown-masks-outer"),
+    dict(id="IOS-TQP8", milestone="IOS", area="dispatch unwind", file="platform/ios/game/TouchQueueProvenance.h", test="ios-touch-queue-provenance", fault="nested callback clears outer token", old="~Scope() { context_.token_ = previous_; }", new="~Scope() { (void)previous_; context_.token_ = 0; }", expect="dispatch-restores-outer"),
+    dict(id="IOS-TQP9", milestone="IOS", area="dispatch return lifetime", file="platform/ios/game/TouchQueueProvenance.h", test="ios-touch-queue-provenance", fault="token leaks beyond callback", old="~Scope() { context_.token_ = previous_; }", new="~Scope() { (void)previous_; }", expect="dispatch-clears-after-return"),
+
+    dict(id="IOS-TQP1", milestone="IOS", area='timestamp identity', file="platform/ios/game/TouchQueueProvenance.h", test="ios-touch-queue-provenance", fault='timestamp identity', old='for (unsigned i = 0; i < 4; ++i)', new='for (unsigned i = 0; i < 5; ++i)', expect='timestamp-is-not-identity'),
+    dict(id="IOS-TQP2", milestone="IOS", area='consume once', file="platform/ios/game/TouchQueueProvenance.h", test="ios-touch-queue-provenance", fault='consume once', old='    slots_[head] = {};\n', new='    // Keep consumed metadata (mutant).\n', expect='consume-once'),
+    dict(id="IOS-TQP3", milestone="IOS", area='overflow invalidation', file="platform/ios/game/TouchQueueProvenance.h", test="ios-touch-queue-provenance", fault='overflow invalidation', old='if (((tail + 1) & 15) == head) slots_[head] = {};', new='if (false) slots_[head] = {};', expect='overflow-drops-oldest'),
+    dict(id="IOS-TQP4", milestone="IOS", area='unknown overwrites', file="platform/ios/game/TouchQueueProvenance.h", test="ios-touch-queue-provenance", fault='unknown overwrites', old='slots_[tail] = {payload, token};', new='if (token) slots_[tail] = {payload, token};', expect='physical-input-clears-slot'),
+    dict(id="IOS-TQP5", milestone="IOS", area='payload binding', file="platform/ios/game/TouchQueueProvenance.h", test="ios-touch-queue-provenance", fault='payload binding', old='if (slot.payload[i] != payload[i]) return 0;', new='if (false && slot.payload[i] != payload[i]) return 0;', expect='edited-payload-fails-closed'),
+    dict(id="IOS-TQP6", milestone="IOS", area='queue lifetime', file="platform/ios/game/TouchQueueProvenance.h", test="ios-touch-queue-provenance", fault='queue lifetime', old='void reset() { slots_ = {}; }', new='void reset() {}', expect='reset-clears-lifetime'),
+    dict(id="IOS-RB1", milestone="IOS", area="raw button ABI", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="read button from coordinate", old="result.update(button_mask=rd(event+0x14),", new="result.update(button_mask=rd(event+0x24),", expect="raw-button-abi"),
+    dict(id="IOS-RB2", milestone="IOS", area="raw button type", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="read button from unrelated event", old="if int(event_kind, 16) == 0x400500c8:", new="if True:", expect="raw-button-discriminator"),
+    dict(id="IOS-RB3", milestone="IOS", area="raw button entry", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="observe frame hover update as button", old="entry = '6F3983E0'", new="entry = '6F39C010'", expect="raw-button-entry"),
+    dict(id="IOS-CL4", milestone="IOS", area="distinct typed target layout", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="reuse class64 object offset for class65", old="0x30 if int(event_kind, 16) == 0x1a0064 else 0x38", new="0x30", expect="dispatch-event65-distinct-target"),
+    dict(id="IOS-CL1", milestone="IOS", area="normal click entry", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="observe alternate dispatch instead of actual click handler", old="entry = '6F381F30'", new="entry = '6F383360'", expect="click-entry-symbol"),
+    dict(id="IOS-CL2", milestone="IOS", area="active normal click mode", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="report normal mode as active in modal state", old="result.update(active_mode=hex(rd(ui+0x1b4)),", new="result.update(active_mode=hex(rd(ui+0x214)),", expect="click-right-and-modal-distinct"),
+    dict(id="IOS-CL3", milestone="IOS", area="click diagnostics routing", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="omit normal click from typed event reader", old="if state['phase'] in ('dispatch', 'click'):", new="if state['phase'] == 'dispatch':", expect="click-left-current-object"),
+    dict(id="IOS-QA4", milestone="IOS", area="qualification entry identity", file="scripts/ios/touch_picker_sample.py", test="ios-touch-picker-sampler", fault="sample picker rather than qualification entry", old="    entry_name = '6F420DC0' if phase == 'qualification' else '6F397900'", new="    entry_name = '6F397900'", expect="qualification-entry-symbol"),
+    dict(id="IOS-QA1", milestone="IOS", area="original object qualification ABI", file="scripts/ios/touch_picker_sample.py", test="ios-touch-picker-sampler", fault="read target from third rather than fourth stack argument", old="    target = rd(stack + 16)", new="    target = rd(stack + 12)", expect="qualification-stack-abi"),
+    dict(id="IOS-QA2", milestone="IOS", area="qualification address range", file="scripts/ios/touch_picker_sample.py", test="ios-touch-picker-sampler", fault="allow wrapping qualification stack", old="    if not 0 < stack <= 0xffffffec:", new="    if not 0 < stack <= 0xffffffff:", expect="qualification-stack-wrap"),
+    dict(id="IOS-QA3", milestone="IOS", area="qualification return evidence", file="scripts/ios/touch_picker_sample.py", test="ios-touch-picker-sampler", fault="replace actual original status by success", old="            result = dict(qualification_status=registers[0])", new="            result = dict(qualification_status=0)", expect="qualification-return-status"),
+    dict(id="IOS-TO1", milestone="IOS", area="completed touch provenance", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls", fault="lose tap identity before SDL emission", old="{Kind::Button,p,held,true,true},{Kind::Button,p,held,false,true}", new="{Kind::Button,p,held,true},{Kind::Button,p,held,false}", expect="completed tap retains provenance on both edges"),
+    dict(id="IOS-TO2", milestone="IOS", area="drag provenance", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls", fault="misclassify box selection as tap", old="{Kind::Button,anchor,held,true}", new="{Kind::Button,anchor,held,true,true}", expect="box drag is not a contextual tap"),
+    dict(id="IOS-TO3", milestone="IOS", area="native SDL touch provenance", file="platform/ios/game/TouchControls.mm", test="ios-touch-event-origin", fault="mark every native drag edge as a completed tap", old="PushNativeTouchButton(self.sdlID,button,down,tap,", new="PushNativeTouchButton(self.sdlID,button,down,(static_cast<void>(tap),true),", expect="native SDL tap provenance"),
+    dict(id="IOS-TD4", milestone="IOS", area="target sampler reinstall lifecycle", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="discard active target breakpoint on reinstall", old="        previous.SetEnabled(False)", new="        pass  # prior callback remains armed", expect="target-reinstall-retires-breakpoints"),
+    dict(id="IOS-PK7", milestone="IOS", area="picker reinstall lifecycle", file="scripts/ios/touch_picker_sample.py", test="ios-touch-picker-sampler", fault="discard active breakpoint handles on reinstall", old="    stop_all()  # Retire previous callbacks before discarding their handles.", new="    pass  # old callbacks remain armed", expect="picker-reinstall-retires-breakpoints"),
+    {'id': 'IOS-PK6', 'milestone': 'IOS', 'area': 'picker return breakpoint lifecycle', 'file': 'scripts/ios/touch_picker_sample.py', 'test': 'ios-touch-picker-sampler', 'fault': 'leave return breakpoint active after auto-continue', 'old': '    location.GetBreakpoint().SetEnabled(False)', 'new': '    pass  # missing return breakpoint disable', 'expect': 'picker-return-breakpoint-disabled'},
+    {'id': 'IOS-PK1', 'milestone': 'IOS', 'area': 'picker argument ABI', 'file': 'scripts/ios/touch_picker_sample.py', 'test': 'ios-touch-picker-sampler', 'fault': 'picker argument ABI altered', 'old': 'rd(stack + 12)', 'new': 'rd(stack + 8)', 'expect': 'picker-stack-abi'},
+    {'id': 'IOS-PK2', 'milestone': 'IOS', 'area': 'picker hit result kind', 'file': 'scripts/ios/touch_picker_sample.py', 'test': 'ios-touch-picker-sampler', 'fault': 'picker hit result kind altered', 'old': 'if result == 1:', 'new': 'if result in (1, 2):', 'expect': 'picker-terrain-not-object'},
+    {'id': 'IOS-PK3', 'milestone': 'IOS', 'area': 'picker object pointer', 'file': 'scripts/ios/touch_picker_sample.py', 'test': 'ios-touch-picker-sampler', 'fault': 'picker object pointer altered', 'old': 'target = rd(query+12)', 'new': 'target = rd(query+8)', 'expect': 'picker-return-reference'},
+    {'id': 'IOS-PK4', 'milestone': 'IOS', 'area': 'picker nested call', 'file': 'scripts/ios/touch_picker_sample.py', 'test': 'ios-touch-picker-sampler', 'fault': 'picker nested call altered', 'old': "if state['pending'] is not None:", 'new': 'if False:', 'expect': 'picker-nested-rejected'},
+    {'id': 'IOS-PK5', 'milestone': 'IOS', 'area': 'picker thread identity', 'file': 'scripts/ios/touch_picker_sample.py', 'test': 'ios-touch-picker-sampler', 'fault': 'picker thread identity altered', 'old': 'pending[0] != thread', 'new': 'False', 'expect': 'picker-return-thread'},
+
+    dict(id="IOS-HS1", milestone="IOS", area="host StormLib prefix", file="scripts/host_stormlib.py", test="ios-host-stormlib", fault="omit pinned host prefix", old="root/'tools/macos-stormlib/lib/libstorm.dylib', ", new="", expect="local-host-prefix"),
+    dict(id="IOS-HS2", milestone="IOS", area="host StormLib priority", file="scripts/host_stormlib.py", test="ios-host-stormlib", fault="prefer host over packaged kit", old="root/'lib/libstorm.dylib',\n                  root/'tools/macos-stormlib/lib/libstorm.dylib'", new="root/'tools/macos-stormlib/lib/libstorm.dylib',\n                  root/'lib/libstorm.dylib'", expect="packaged-priority"),
+    dict(id="IOS-HS3", milestone="IOS", area="host StormLib file type", file="scripts/host_stormlib.py", test="ios-host-stormlib", fault="accept directory as library", old="path.is_file()", new="path.exists()", expect="local-host-prefix"),
+
+    dict(id="IOS-TD1", milestone="IOS", area="typed world-click event", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="read unrelated notification as object event", old="if int(event_kind, 16) in (0x1a0064, 0x1a0065):", new="if True:", expect="dispatch-other-event-not-object"),
+    dict(id="IOS-TD2", milestone="IOS", area="normal rightclick target", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="use wrong click target offset", old="target_ref=hex(rd(event+(0x30 if int(event_kind, 16) == 0x1a0064 else 0x38)))", new="target_ref=hex(rd(event+0x34))", expect="dispatch-rightclick-event-layout"),
+    dict(id="IOS-TD3", milestone="IOS", area="actual event dispatcher entry", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="observe alternate target path instead of normal dispatcher", old="entry = '6F383360'", new="entry = '6F37C150'", expect="dispatch-entry-symbol"),
+    dict(id="IOS-TR1", milestone="IOS", area="reference sign table", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="keep sign bit in secondary slot", old="slot = index & 0x7fffffff", new="slot = index", expect="reference-secondary-sign-mask"),
+    dict(id="IOS-TR2", milestone="IOS", area="reference generation", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="accept recycled object", old="rd(obj + 0x18) == generation", new="True", expect="reference-generation"),
+    dict(id="IOS-TR3", milestone="IOS", area="reference slot tag", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="accept free slot", old="rd(entry) != 0xfffffffe", new="False", expect="reference-free-slot"),
+    dict(id="IOS-TR4", milestone="IOS", area="player relation indirection", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="treat relation pointer as embedded container", old="relation = rd(player + 0x38)", new="relation = player + 0x38", expect="relation-pointer-indirection"),
+    dict(id="IOS-TR5", milestone="IOS", area="relation valid zero", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="treat valid empty alliance as unknown", old="return rd(obj + 0x78)", new="return rd(obj + 0x78) or None", expect="relation-zero-mask-valid"),
+    dict(id="IOS-TR6", milestone="IOS", area="target owner virtual guard", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="guess owner offset for unsupported virtual", old=" and rd(0x6f931a20) == 0x6f28b1d0", new="", expect="relation-unknown-owner-virtual"),
+    dict(id="IOS-TS1", milestone="IOS", area="target diagnostic symbols", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="accept undefined dynamic import", old=" and address.GetLoadAddress(target) != lldb.LLDB_INVALID_ADDRESS", new="", expect="skip-undefined-symbol"),
+    dict(id="IOS-TS2", milestone="IOS", area="target diagnostic bounds", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="read wrapping guest word", old="va <= 0xfffffffc", new="va <= 0xffffffff", expect="guest-address-wrap"),
+    dict(id="IOS-TS7", milestone="IOS", area="world diagnostic target identity", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="read target owner in place of rawcode", old="target_30=hex(rd(retained+0x30)))\n            if state['phase'] == 'relations':", new="target_30=hex(rd(retained+0x34)))\n            if state['phase'] == 'relations':", expect="world-target-identity"),
+    dict(id="IOS-TS6", milestone="IOS", area="world diagnostic entry", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="attach world sampler to select callback", old="entry = '6F39C010' if", new="entry = '6F37AEC0' if", expect="world-entry-symbol"),
+    dict(id="IOS-TS5", milestone="IOS", area="world diagnostic coordinates", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="swap event coordinate axes", old="[hex(rd(event+0x24)), hex(rd(event+0x28))]", new="[hex(rd(event+0x28)), hex(rd(event+0x24))]", expect="world-event-abi"),
+    dict(id="IOS-TS4", milestone="IOS", area="target diagnostic discriminator", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="read event coordinate as event type", old="event_kind = hex(rd(event+0x8))", new="event_kind = hex(rd(event+0x34))", expect="event-discriminator"),
+    dict(id="IOS-TS3", milestone="IOS", area="target diagnostic ceiling", file="scripts/ios/touch_target_sample.py", test="ios-touch-target-sampler", fault="omit sample ceiling", old="state['samples'] >= 12", new="state['samples'] >= 64", expect="bounded-samples"),
+
+    dict(id="IOS-WD1", milestone="IOS", area="build watchdog session", file="scripts/ios/run_bounded.py", test="ios-run-bounded", fault="omit separate compiler groups", old="members.add(pid)", new="if os.getpgid(pid) == session: members.add(pid)", expect="split-group-thread-ceiling"),
+    dict(id="IOS-WD2", milestone="IOS", area="build watchdog cleanup", file="scripts/ios/run_bounded.py", test="ios-run-bounded", fault="stop cleanup at root exit", old="if not members:", new="if child.poll() is not None:", expect="normal-split-group-cleanup"),
+    dict(id="IOS-WD3", milestone="IOS", area="build watchdog limits", file="scripts/ios/run_bounded.py", test="ios-run-bounded", fault="accept nonfinite timeout", old="not math.isfinite(a.seconds) or ", new="", expect="invalid-timeout-nan"),
+
+    dict(id="IOS-TM1", milestone="IOS", area="camera game-mode guard", file="platform/ios/game/TouchSelection.h", test="ios-touch-mode", fault="permit non-selection mode", old="||active!=normal", new="", expect="other-mode"),
+    dict(id="IOS-TM2", milestone="IOS", area="camera snapshot identity", file="platform/ios/game/TouchSelection.h", test="ios-touch-mode", fault="skip snapshot revalidation", old="if(!read(0x6FAB4F80,check)||check!=ui)return false;", new="if(false)return false;", expect="read-failure"),
+    dict(id="IOS-TM3", milestone="IOS", area="camera address bounds", file="platform/ios/game/TouchSelection.h", test="ios-touch-mode", fault="permit wrapping word read", old="ui>0xfffffde8u", new="ui>0xfffffdebu", expect="ui-read-wrap"),
+    dict(id="IOS-TSB1", milestone="IOS", area="selection guest word bounds", file="platform/ios/game/TouchSelection.h", test="ios-touch-mode", fault="player field read crosses guest address end", old="player>0xffffffc8u", new="player>0xffffffcbu", expect="player-word-wrap"),
+    dict(id="IOS-TSB2", milestone="IOS", area="selection guest word bounds", file="platform/ios/game/TouchSelection.h", test="ios-touch-mode", fault="selection field read crosses guest address end", old="selection>0xffffffecu", new="selection>0xffffffefu", expect="selection-word-wrap"),
+    dict(id="IOS-TM4", milestone="IOS", area="camera handler integration", file="platform/ios/game/TouchControls.mm", test="ios-touch-mode", fault="omit actual gesture guard", old="if(!normalSelectionMode(read))return NO;", new="if(false)return NO;", expect="handler-mode-guard"),
+
+    dict(id="IOS-LP1", milestone="IOS", area="launcher home routing", file="platform/ios/game/LauncherPages.inc", test="ios-game-import-ui", fault="home never opens resources before import", old="if(!self.busy&&self.start.enabled)[self startGame];else [self showPage:1];", new="[self startGame];", expect="launcher-home-navigation"),
+    dict(id="IOS-LP2", milestone="IOS", area="launcher page navigation", file="platform/ios/game/LauncherPages.inc", test="ios-game-import-ui", fault="navigation always routes home", old="[weakOwner showPage:sender.tag-920]", new="[weakOwner showPage:0]", expect="launcher-home-navigation"),
+    dict(id="IOS-LP4", milestone="IOS", area="license reading navigation", file="platform/ios/game/LauncherPages.inc", test="ios-game-import-ui", fault="discard license list scroll position on return", old="self.informationPages[@(page)]=content;", new="/* discard page cache */", expect="license-back-offset"),
+    dict(id="IOS-LP3", milestone="IOS", area="offline license reader", file="platform/ios/game/LauncherPages.inc", test="ios-game-import-ui", fault="omit full license text", old="name,original?:L", new='name,@""?:L', expect="launcher-home-navigation"),
+    dict(id="IOS-GUI3", milestone="IOS", area="UIKit existing verified import entry", file="platform/ios/game/GameImportUI.mm", test="ios-game-import-ui", fault="require reimport of already verified active data", old="self.start.enabled=self.activeDataVerified;", new="self.start.enabled=NO;", expect="initial-verified-entry"),
+    dict(id="IOS-GUI2", milestone="IOS", area="UIKit failed import retry", file="platform/ios/game/GameImportUI.mm", test="ios-game-import-ui", fault="disable usable active data after failed replacement", old="self.start.enabled=previouslyUsable;", new="self.start.enabled=NO;", expect="failed-retry-preserves-start"),
+    dict(id="IOS-GUI1", milestone="IOS", area="UIKit pre-start completion", file="platform/ios/game/GameImportUI.mm", test="ios-game-import-ui", fault="main queue completion starved by synchronous recovery run loop", old="CFRunLoopPerformBlock(CFRunLoopGetMain(),kCFRunLoopDefaultMode,^{\n      if(background", new="dispatch_async(dispatch_get_main_queue(),^{\n      if(background", expect="main-runloop-completion"),
+    dict(id="IOS-GT1", milestone="IOS", area="game import transaction", file="platform/ios/game/GameDataTransaction.h", test="ios-game-data-transaction", fault='activate after map preparation failed', old='if(!result.maps){', new='if(false){', expect='test_map_symlink_never_activates'),
+    dict(id="IOS-GT2", milestone="IOS", area="game import transaction", file="platform/ios/game/GameDataTransaction.h", test="ios-game-data-transaction", fault='ignore reserve requirement', old='if(available<=reserveBytes)', new='if(false)', expect='test_capacity_reserve_rejects_before_candidate_creation'),
+    dict(id="IOS-GT3", milestone="IOS", area="game import transaction", file="platform/ios/game/GameDataTransaction.h", test="ios-game-data-transaction", fault='ignore last cancellation boundary', old='if(progress&&!progress(coreBytes+result.maps.copied))', new='if(false)', expect='test_final_cancellation_never_activates'),
+    dict(id="IOS-GM1", milestone="IOS", area="game import transaction", file="platform/ios/game/GameDataMaps.h", test="ios-game-data-transaction", fault='copy arbitrary map directory files', old='if(!MapExtension(name))continue;', new='if(false)continue;', expect='test_success_copies_maps_and_retains_whole_old_directory'),
+    dict(id="IOS-GM2", milestone="IOS", area="game import transaction", file="platform/ios/game/GameDataMaps.h", test="ios-game-data-transaction", fault='remove recursion bound', old='if(depth>8)', new='if(false)', expect='test_deep_map_tree_is_bounded'),
+    dict(id="IOS-GM3", milestone="IOS", area="game import transaction", file="platform/ios/game/GameDataMaps.h", test="ios-game-data-transaction", fault='remove tested enumeration bound', old='++entries>4096', new='++entries>9999', expect='test_map_entry_count_is_bounded'),
+    dict(id="IOS-GP1", milestone="IOS", area="private copy cancellation", file="platform/ios/game/GameDataPrepare.h", test="ios-game-data-prepare", fault="report cancellation as ready", old="return {GamePrepareError::Cancelled,{},0,copied};\n      ssize_t count", new="return {GamePrepareError::None,{},0,copied};\n      ssize_t count", expect="test_cancellation_preserves_active"),
+    dict(id="IOS-GP3", milestone="IOS", area="private game preparation", file="platform/ios/game/GameDataPrepare.h", test="ios-game-data-prepare", fault='accept corrupt copied input', old='if(!checked)return {GamePrepareError::Validation', new='if(false)return {GamePrepareError::Validation', expect='test_wrong_version_does_not_become_ready'),
+    dict(id="IOS-GP4", milestone="IOS", area="private game preparation", file="platform/ios/game/GameDataPrepare.h", test="ios-game-data-prepare", fault='allow traversal candidate', old="candidate.find('/')!=std::string::npos", new='false', expect='test_traversal_rejected'),
+    dict(id="IOS-GI1", milestone="IOS", area="import validation gate", file="platform/ios/game/GameDataImport.h", test="ios-game-data-import",
+         fault="wrong-version candidate activates",old="if(!checked)return",new="if(false&&!checked)return",expect="test_wrong_version_never_replaces_active"),
+    dict(id="IOS-GI2", milestone="IOS", area="atomic import backup", file="platform/ios/game/GameDataImport.h", test="ios-game-data-import",
+         fault="ordinary rename loses atomic replacement contract",old="exists?RENAME_SWAP:RENAME_EXCL",new="exists?0:RENAME_EXCL",expect="test_replacement_retains_entire_previous_directory"),
+    dict(id="IOS-GI3", milestone="IOS", area="import leaf identity", file="platform/ios/game/GameDataImport.h", test="ios-game-data-import",
+         fault="same candidate and active accepted",old="||candidate==active",new="",expect="test_leaf_names_cannot_alias_or_escape"),
+    dict(id="IOS-GI4", milestone="IOS", area="active import path type", file="platform/ios/game/GameDataImport.h", test="ios-game-data-import",
+         fault="active symlink replaced",old="if(!S_ISDIR(old.st_mode))",new="if(false&&!S_ISDIR(old.st_mode))",expect="test_rejects_link_candidate_and_active"),
+    dict(id="IOS-GI5", milestone="IOS", area="atomic commit error propagation", file="platform/ios/game/GameDataImport.h", test="ios-game-data-import",
+         fault="failed rename reported successful",old="active.c_str(),flags)!=0)",new="active.c_str(),flags)<-1)",expect="test_failed_atomic_commit_keeps_both_directories"),
+    dict(id="IOS-GD5", milestone="IOS", area="Foundation manifest byte preservation", file="platform/ios/game/Entry.mm", test="ios-game-data-bridge",
+         fault="embedded NUL aliases canonical input",old="std::string(static_cast<const char*>(nameBytes.bytes),nameBytes.length)",new="std::string(static_cast<const char*>(nameBytes.bytes))",expect="FAIL manifest bridge validation"),
+    dict(id="IOS-GD1", milestone="IOS", area="compiled data hash binding", file="platform/ios/game/GameDataValidation.h", test="ios-game-data",
+         fault="wrong-version file accepted",old="if(actual!=expected)",new="if(false&&actual!=expected)",expect="test_missing_and_wrong_version"),
+    dict(id="IOS-GD2", milestone="IOS", area="read-only input containment", file="platform/ios/game/GameDataValidation.h", test="ios-game-data",
+         fault="input leaf follows external symlink",old="O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK",new="O_RDONLY|O_CLOEXEC|O_NONBLOCK",expect="test_rejects_file_symlink_without_reading_outside"),
+    dict(id="IOS-GD3", milestone="IOS", area="input file type", file="platform/ios/game/GameDataValidation.h", test="ios-game-data",
+         fault="directory or FIFO reaches hash reader",old="if(!S_ISREG(info.st_mode))",new="if(false&&!S_ISREG(info.st_mode))",expect="test_rejects_directory_and_fifo_without_blocking"),
+    dict(id="IOS-GD4", milestone="IOS", area="exact compiled-input manifest", file="platform/ios/game/GameDataValidation.h", test="ios-game-data",
+         fault="extra manifest entry accepted",old="hashes.size()!=std::size(kRequiredGameInputs)",new="hashes.size()<std::size(kRequiredGameInputs)",expect="test_manifest_must_be_exact_and_lowercase_sha256"),
+    dict(id="IOS-KT1", milestone="IOS", area="keyboard touchscreen coexistence", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         fault="keyboard disables finger gestures", old="(void)keyboardConnected; // A keyboard changes icon visibility, not finger input.\n  return true;", new="return !keyboardConnected;", expect="hardware keyboard must retain touchscreen gestures"),
+    dict(id="IOS-KT2", milestone="IOS", area="physical pointer separation", file="platform/ios/game/TouchControls.mm", test="ios-touch-device-filter",
+         fault="indirect pointers enter finger recognizer", old="self.allowedTouchTypes=@[@(UITouchTypeDirect)];", new="self.allowedTouchTypes=@[@(UITouchTypeDirect),@(UITouchTypeIndirectPointer)];", expect="physical pointers must bypass finger gesture recognizer"),
+    dict(id="IOS-TC1", milestone="IOS", area="native command button", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         fault="command gesture always uses left button", old="anchor=last=center=p;held=button;multi=false;panning=false;zooming=false;", new="anchor=last=center=p;held=1;multi=false;panning=false;zooming=false;", expect="command uses right mouse"),
+    dict(id="IOS-TC2", milestone="IOS", area="native gesture cancellation", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         fault="cancel leaves drag mouse button held", old="if(dragging)out.push_back", new="if(false)out.push_back", expect="cancel releases drag"),
+    dict(id="IOS-TC3", milestone="IOS", area="slow two-finger camera", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         fault="active pan discards subpixel movement", old="if(p.x==center.x&&p.y==center.y)return {};", new="if(std::hypot(p.x-center.x,p.y-center.y)<2)return {};", expect="active pan preserves slow subpixel diagonal motion without deadband"),
+    # Shared Ctrl assertion now executes before the generic shared-key assertion;
+    # both observe the same premature key-up caused by discarding a live owner.
+    dict(id="IOS-TC4", milestone="IOS", area="shared key ownership", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         fault="first owner release prematurely sends key up", old="if(--i->second)return false;", new="i->second=0;", expect="assignment cancellation preserves independent Ctrl owner",
+         expect_any=["first owner release preserves second", "assignment cancellation preserves independent Ctrl owner"]),
+    # Mirrored drag roundtrip now executes before the direct mirror placement
+    # vector; both fail when place() skips its mirrored x transform.
+    dict(id="IOS-TC5", milestone="IOS", area="left-hand layout", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         fault="left-hand placement fails to mirror", old="if(mirrored)x=1-x;", new="if(mirrored)x=std::clamp(x,0.,1.);", expect="drag position survives mirrored preference roundtrip",
+         expect_any=["clamp mirror safe placement", "drag position survives mirrored preference roundtrip"]),
+    dict(id="IOS-TC6", milestone="IOS", area="first touch hover", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         fault="first contact omits hover move before later click",
+         old="anchor=last=center=p;held=button;multi=false;panning=false;zooming=false;return {{Kind::Move,p}};",
+         new="anchor=last=center=p;held=button;multi=false;panning=false;zooming=false;return {};",
+         expect="touch begin updates hover before later click"),
+    dict(id="IOS-TC7", milestone="IOS", area="group chord lifetime", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         fault="number touch synchronously releases number and Ctrl instead of holding through touch up",
+         old="number=key;return {{number,true}};",
+         new="number=key;auto edges=std::vector<KeyEdge>{{number,true}};auto released=cancel();edges.insert(edges.end(),released.begin(),released.end());return edges;",
+         expect="number touch begins without releasing chord"),
+    dict(id="IOS-TC8", milestone="IOS", area="group chord release ordering", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         fault="Ctrl key releases before the owned group number",
+         old="    if(number)edges.push_back({number,false});\n    if(control)edges.push_back({control,false});",
+         new="    if(control)edges.push_back({control,false});\n    if(number)edges.push_back({number,false});",
+         expect="number release precedes Ctrl release"),
+    dict(id="IOS-TC9", milestone="IOS", area="collapsed game surface", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         fault="hiding virtual buttons also disables game surface input",
+         old="return !panel&&!editing&&!overlayTouch;",
+         new="return !panel&&!editing&&!collapsed&&!overlayTouch;",
+         expect="collapsed controls preserve game surface touch"),
+    dict(id="IOS-TC10", milestone="IOS", area="direct camera button", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         fault="camera presses selection instead of original middle button", old="{Kind::Button,center,2,true}", new="{Kind::Button,center,1,true}", expect="pan begins original middle drag at anchor before first displacement"),
+    dict(id="IOS-TC11", milestone="IOS", area="camera release", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         fault="camera release leaves middle held", old="cameraDragging=false;return {{Kind::Button,center,2,false}};", new="cameraDragging=false;return {};", expect="lifting stops middle drag immediately without a contextual tap"),
+    dict(id="IOS-TC12", milestone="IOS", area="final camera displacement", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         fault="lift discards final camera coordinate", old="if(std::isfinite(p.x)&&std::isfinite(p.y))out=pan(p);", new="if(false)out=pan(p);", expect="pan consumes final lift coordinate before releasing middle"),
+    dict(id="IOS-TC13", milestone="IOS", area="pan to pinch transition", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         fault="long pan leaves original centroid baseline", old="        multiAnchor=c;initialSpan=zoomSpan=currentSpan;", new="        initialSpan=zoomSpan=currentSpan;", expect="pinch after long two finger pan does not require lifting"),
+    dict(id="IOS-TC14", milestone="IOS", area="slow pinch after pan", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         fault="reset pinch span every callback", old="if(travel>16&&travel>1.5*std::abs(currentSpan-initialSpan)){", new="if(travel>=0){", expect="slow pinch after pan accumulates span without resetting each callback"),
+    dict(id="IOS-TC15", milestone="IOS", area="two finger final displacement", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         fault="first lift loses final centroid displacement", old="it->second=p;finalPan=pan(centroid());", new="it->second=p;", expect="two finger pan consumes final centroid before first lift releases middle"),
+    dict(id="IOS-TC16", milestone="IOS", area="pinch to pan transition", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         fault="zoom remains locked until lift", old="if(travel>16&&travel>1.5*std::abs(currentSpan-zoomReferenceSpan)){", new="if(travel<0){", expect="two finger translation resumes after pinch without lifting or coordinate jump"),
+    dict(id="IOS-TC17", milestone="IOS", area="pinch to pan origin", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         fault="drag resumes at stale initial centroid", old="zooming=false;center=zoomAnchor;multiAnchor=c;", new="zooming=false;center=anchor;multiAnchor=c;", expect="two finger translation resumes after pinch without lifting or coordinate jump"),
+    dict(id="IOS-ZOOM3", milestone="IOS", area="pinch guest wheel units", file="tools/x86recomp/src/runtime/hle/user32_window.cpp", test="ios-touch-chain",
+         fault="drop Win32 wheel delta factor", old="int delta = int(e.wheel.y * 120.0f);", new="int delta = int(e.wheel.y);",
+         expect="pinch signed DirectInput wheel delta"),
+    dict(id="IOS-ZOOM1", milestone="IOS", area="native pinch direction", file="platform/ios/game/TouchControls.mm", test="ios-touch-event-origin",
+         fault="invert pinch wheel direction", old="wheel.wheel.y=e.code;", new="wheel.wheel.y=-e.code;",
+         expect="pinch preserves signed wheel ticks"),
+    dict(id="IOS-ZOOM2", milestone="IOS", area="native pinch window lifetime", file="platform/ios/game/TouchControls.mm", test="ios-touch-event-origin",
+         fault="deliver pinch to destroyed window", old="e.kind==Kind::Zoom&&SDL_GetWindowFromID(self.sdlID)", new="e.kind==Kind::Zoom",
+         expect="destroyed window rejects pinch wheel events"),
+    dict(id="IOS-TC21", milestone="IOS", area="native modal isolation", fault="forward native alert touch into guest", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         old="if(nativeModal)return false;", new="if(nativeModal)return true;", expect="native modal blocks underlying game touch"),
+    dict(id="IOS-TC20", milestone="IOS", area="replacement finger camera origin", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         fault="replacement pair inherits previous pinch state",
+         old="multi=true;auto stopped=stopPan();zooming=false;center=multiAnchor=centroid();",
+         new="multi=true;auto stopped=stopPan();center=multiAnchor=centroid();",
+         expect="replacement finger starts camera from fresh pair centroid after pinch"),
+    dict(id="IOS-TC19", milestone="IOS", area="batched final camera sample", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         fault="release first finger before sampling the other final coordinate",
+         old="    for(auto [id,p]:ended){auto it=fingers.find(id);\n      if(it!=fingers.end()&&std::isfinite(p.x)&&std::isfinite(p.y))it->second=p;\n    }",
+         new="    // Omit final batch sampling.", expect="simultaneous finger lift consumes complete final centroid"),
+    dict(id="IOS-TC18", milestone="IOS", area="pinch translation hysteresis", file="platform/ios/game/TouchControlsModel.h", test="ios-touch-controls",
+         fault="tiny pinch drift starts camera drag", old="if(travel>16&&travel>1.5*std::abs(currentSpan-zoomReferenceSpan)){", new="if(travel>0&&travel>1.5*std::abs(currentSpan-zoomReferenceSpan)){", expect="minor translation during pinch never begins camera drag"),
+    dict(id="IOS-TP1", milestone="IOS", area="persisted visibility validation", file="platform/ios/game/TouchControls.mm", test="ios-touch-preferences",
+         fault="malformed group values survive validation",
+         old='if(![groupIDs containsObject:key]||![value isKindOfClass:NSNumber.class])[groups removeObjectForKey:key];',
+         new='if(![groupIDs containsObject:key]||![value isKindOfClass:NSNumber.class])continue;',
+         expect="invalid visibility values and group IDs removed"),
+    dict(id="IOS-TP2", milestone="IOS", area="persisted race fallback", file="platform/ios/game/TouchControls.mm", test="ios-touch-preferences",
+         fault="invalid manual race fails to restore automatic mode",
+         old='validRace&&[self.preferences[@"raceMode"] isEqual:@"manual"]?@"manual":@"auto"',
+         new='[self.preferences[@"raceMode"] isEqual:@"manual"]?@"manual":@"auto"',
+         expect="invalid manual race falls back to auto"),
+    dict(id="IOS-T1", milestone="IOS", area="SDL touch delivery", file="tools/x86recomp/src/runtime/hle/user32_window.cpp", test="ios-touch-chain",
+         fault="relative mode drops absolute synthetic touch motion",
+         old='  SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_WARP_MOTION, "1");',
+         new='  SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_WARP_MOTION, "0");',
+         expect="touch motion survives relative mode"),
+    dict(id="IOS-T2", milestone="IOS", area="touch button position", file="tools/x86recomp/src/runtime/hle/user32_window.cpp", test="ios-touch-chain",
+         fault="repeat touch button uses stale guest-recentred position",
+         old='      if (native_button || hle::UseAbsoluteTouch(ios_button_coordinates,\n                                                e.button.which == SDL_TOUCH_MOUSEID)) {',
+         new='      if (false && (native_button || hle::UseAbsoluteTouch(ios_button_coordinates,\n                                                e.button.which == SDL_TOUCH_MOUSEID))) {', expect="repeat tap after guest recenter"),
+    dict(id="IOS-T3", milestone="IOS", area="physical mouse preservation", file="tools/x86recomp/src/runtime/hle/user32_window.cpp", test="ios-touch-chain",
+         fault="physical button overwrites relative virtual cursor with SDL coordinates",
+         old='      if (native_button || hle::UseAbsoluteTouch(ios_button_coordinates,\n                                                e.button.which == SDL_TOUCH_MOUSEID)) {',
+         new='      if (true || (native_button || hle::UseAbsoluteTouch(ios_button_coordinates,\n                                                e.button.which == SDL_TOUCH_MOUSEID))) {', expect="physical button preserves virtual cursor"),
+    dict(id="IOS-T4", milestone="IOS", area="touch recenter synchronization", file="tools/x86recomp/src/runtime/hle/user32_window.cpp", test="ios-touch-chain",
+         fault="same-point tap does not refresh guest recenter sync target",
+         old='        g_real_x = px;\n        g_real_y = py;\n        g_pointer_inside = true;\n        AttachClip();',
+         new='        AttachClip();', expect="repeat tap sync target"),
+    dict(id="IOS-T5", milestone="IOS", area="native camera fraction accumulation", file="tools/x86recomp/src/runtime/hle/user32_window.cpp", test="ios-touch-chain",
+         fault="raw displacement overwrites fractional remainder",
+         old='        rx += e.motion.xrel;', new='        rx = e.motion.xrel;',
+         expect="native camera preserves cumulative fractional raw displacement"),
+    dict(id="IOS-T6", milestone="IOS", area="native camera raw delivery", file="tools/x86recomp/src/runtime/hle/user32_window.cpp", test="ios-touch-chain",
+         fault="native camera raw displacement is filtered as ordinary touch",
+         old='        rx += e.motion.xrel;', new='        if (e.motion.which != SDL_TOUCH_MOUSEID) rx += e.motion.xrel;',
+         expect="native camera preserves cumulative fractional raw displacement"),
+    dict(id="IOS-CS1", milestone="IOS", area="CS preflight", file=K32, test="ios-critical-section",
+         fault="EnterCriticalSection omits full-structure preflight",
+         old='HLE("kernel32.dll", EnterCriticalSection, 1) {\n  const uint32_t cs = Arg(c, 0), tid = CurrentThread()->tid;\n  hle::EnsureCriticalSectionAccess(c, cs);\n  uint32_t* lock_count',
+         new='HLE("kernel32.dll", EnterCriticalSection, 1) {\n  const uint32_t cs = Arg(c, 0), tid = CurrentThread()->tid;\n  uint32_t* lock_count',
+         expect="CS protection and repair contract", equivalent=None),
+    dict(id="IOS-CS2", milestone="IOS", area="CS range", file=HLEC, test="ios-critical-section",
+         fault="CS preflight checks only first eight bytes before cross-page owner access",
+         old='  EnsureReadWriteAccess(c, va, 24, "CriticalSection");',
+         new='  EnsureReadWriteAccess(c, va, 8, "CriticalSection");',
+         expect="CS protection and repair contract"),
+    dict(id="IOS-CS3", milestone="IOS", area="CS repair revalidation", file=HLEC, test="ios-critical-section",
+         fault="handler may revoke an earlier page without full-range revalidation",
+         old='    if (!accessible(page))\n      FatalF("%s operand %08X lost access during guest repair", operation, va);',
+         new='    if (false)\n      FatalF("%s operand %08X lost access during guest repair", operation, va);',
+         expect="CS protection and repair contract"),
+    dict(id="IOS-LANG1", milestone="IOS", area="locale", file=K32, test="ui-language",
+         fault="system UI LANGID incorrectly reports en-GB on the modeled en-US system",
+         old='HLE("kernel32.dll", GetSystemDefaultUILanguage, 0) { return GuestLangId(); }',
+         new='HLE("kernel32.dll", GetSystemDefaultUILanguage, 0) { return 0x0809; }',
+         expect="lang: system UI language is en-US"),
+    # Patch 0034: Windows MB_PRECOMPOSED is accepted for modeled legacy CPs;
+    # UTF-8 and unsupported flag semantics retain independent rejection gates.
+    dict(id="IOS-MB1", milestone="IOS", area="MB_PRECOMPOSED", file=K32, test="ui-language",
+         fault="legacy code pages reject legal MB_PRECOMPOSED (the blank save-name regression)",
+         old='  const uint32_t allowed_flags = ResolveGuestCp(Arg(c, 0)) == 65001 ? 8u : 9u;',
+         new='  const uint32_t allowed_flags = 8u;',
+         expect="lang: system UI language is en-US"),
+    dict(id="IOS-MB2", milestone="IOS", area="UTF-8 flag limits", file=K32, test="ui-language",
+         fault="UTF-8 incorrectly accepts MB_PRECOMPOSED",
+         old='  const uint32_t allowed_flags = ResolveGuestCp(Arg(c, 0)) == 65001 ? 8u : 9u;',
+         new='  const uint32_t allowed_flags = 9u;',
+         expect="lang: system UI language is en-US"),
+    dict(id="IOS-MB3", milestone="IOS", area="legacy flag limits", file=K32, test="ui-language",
+         fault="legacy code pages accept composite, glyph and unknown flags without implementation",
+         old='  const uint32_t allowed_flags = ResolveGuestCp(Arg(c, 0)) == 65001 ? 8u : 9u;',
+         new='  const uint32_t allowed_flags = ResolveGuestCp(Arg(c, 0)) == 65001 ? 8u : 0xffffffffu;',
+         expect="lang: system UI language is en-US"),
     # ---- M2: loader (patch 0007) ---------------------------------------------
     dict(id="M2-L1", milestone="M2", area="module loading", file=PROC, test="loader",
          fault="ordinal imports bound by name only",
@@ -1292,4 +1689,324 @@ MUTANTS = [
          old='"GetCurrentProcess", "GetProcessHeap", "GetTickCount",',
          new='"GetCurrentProcess", "GetProcessHeap",',
          expect="S: pure getters are counted, not timed"),
+    dict(id="IOS-S1", milestone="IOS", area="iOS stack",
+         file="tools/x86recomp/src/runtime/stack_ios.S", test="ios-stack",
+         fault="callback stays on original stack",
+         old="  mov sp, x9\n", new="  nop\n", expect="ios-stack-contract"),
+    dict(id="IOS-F1", milestone="IOS", area="Darwin fault boundary",
+         file="tools/x86recomp/src/runtime/lifted.h", test="ios-fault-boundary",
+         fault="optimizer sees a nonthrowing memcpy instead of the opaque assembly boundary",
+         old="  rf_faultable_copy(dst, src, size);\n",
+         new="  std::memcpy(dst, src, size);\n", expect="modes="),
+    dict(id="IOS-F2", milestone="IOS", area="HLE callback unwind cleanup",
+         file=HLEC, test="ios-fault-boundary",
+         fault="callback unwind leaks the enclosing HLE fault-delivery depth",
+         old="      t_hle_depth = depth;\n", new="      (void)depth;\n", expect="modes="),
+
+    dict(id="IOS-BC1", milestone="IOS", area="iOS build cache", file="scripts/ios/build_settings.py", test="ios-build-settings",
+         fault="cached settings ignored", old="    if cache.exists():\n", new="    if False:\n", expect="cached-settings"),
+    dict(id="IOS-BC2", milestone="IOS", area="iOS build cache", file="scripts/ios/build_settings.py", test="ios-build-settings",
+         fault="conflicting override accepted", old="    if values and (generated!=", new="    if False and (generated!=", expect="conflicting-override"),
+
+    {'id': 'IOS-BC3', 'milestone': 'IOS', 'area': 'iOS build cache', 'file': 'scripts/ios/build_game.sh', 'test': 'ios-build-settings', 'fault': 'wrapper ignores existing cache before stamping', 'old': 'RF_GENERATED="$(/opt/homebrew/bin/python3 -I scripts/ios/build_settings.py --root "$ROOT" --cache build/ios-game/CMakeCache.txt --field generated)"\nRF_FAULTABLE_MEMORY="$(/opt/homebrew/bin/python3 -I scripts/ios/build_settings.py --root "$ROOT" --cache build/ios-game/CMakeCache.txt --field faultable)"\n', 'new': 'RF_GENERATED="$(/opt/homebrew/bin/python3 -I scripts/ios/build_settings.py --root "$ROOT" --cache build/no-cache --field generated)"\nRF_FAULTABLE_MEMORY="$(/opt/homebrew/bin/python3 -I scripts/ios/build_settings.py --root "$ROOT" --cache build/no-cache --field faultable)"\n', 'expect': 'wrapper-before-stamp'},
+
+    dict(id="IOS-RC1", milestone="IOS", area="retained import recovery", file="platform/ios/game/GameImportRecovery.h", test="ios-import-recovery",
+         fault="old candidates silently truncated", old="  return [folders sortedArrayUsingComparator:", new="  if(folders.count>20)[folders removeObjectsInRange:NSMakeRange(20,folders.count-20)];\n  return [folders sortedArrayUsingComparator:", expect="recovery-filter"),
+    dict(id="IOS-RC2", milestone="IOS", area="retained import recovery", file="platform/ios/game/GameImportRecovery.h", test="ios-import-recovery",
+         fault="oldest candidates displayed first", old="[(bd?:NSDate.distantPast) compare:(ad?:NSDate.distantPast)]", new="[(ad?:NSDate.distantPast) compare:(bd?:NSDate.distantPast)]", expect="newest-first"),
+    dict(id="IOS-RC3", milestone="IOS", area="retained import recovery", file="platform/ios/game/GameImportRecovery.h", test="ios-import-recovery",
+         fault="pagination includes only first item", old="MIN(kRFRecoveryPageSize,folders.count-start)", new="MIN(NSUInteger(1),folders.count-start)", expect="recovery-pages"),
+
+    dict(id="IOS-RC4", milestone="IOS", area="retained import recovery UI", file="platform/ios/game/GameImportUI.mm", test="ios-game-import-ui",
+         fault="next button reopens same page", old="[self showRecoveryFolders:folders page:page+1];", new="[self showRecoveryFolders:folders page:page];", expect="recovery-ui-navigation"),
+
+    dict(id="IOS-PS1", milestone="IOS", area="touch preference persistence", file="platform/ios/game/TouchControls.mm", test="ios-touch-persistence",
+         fault="save silently discards current preferences", old="[NSUserDefaults.standardUserDefaults setObject:self.preferences forKey:kPreferences];", new="(void)self.preferences;", expect="runtime options survive process restart"),
+    dict(id="IOS-PS2", milestone="IOS", area="touch preference persistence", file="platform/ios/game/TouchControls.mm", test="ios-touch-persistence",
+         fault="save writes a different preference version than reload", old="setObject:self.preferences forKey:kPreferences", new='setObject:self.preferences forKey:@"ReFrozen.TouchControls.wrong"', expect="runtime options survive process restart"),
+
+    dict(id="IOS-BCF1", milestone="IOS", area="BC decode fallback", file="tools/x86recomp/src/runtime/gfx/bc_decode.h", test="ios-bc-decode",
+         fault="BC1 transparent endpoint order ignored", old="bc == 1 && a <= b", new="false", expect="BC1 transparency"),
+    dict(id="IOS-BCF2", milestone="IOS", area="BC decode fallback", file="tools/x86recomp/src/runtime/gfx/bc_decode.h", test="ios-bc-decode",
+         fault="BC2 alpha nibble not expanded", old="& 15)*17", new="& 15)*1", expect="BC2 explicit alpha and forced colors"),
+    dict(id="IOS-BCF3", milestone="IOS", area="BC decode fallback", file="tools/x86recomp/src/runtime/gfx/bc_decode.h", test="ios-bc-decode",
+         fault="BC3 inverse endpoint opaque sentinel lost", old="alpha[7] = 255;", new="alpha[7] = 0;", expect="BC3 five-step alpha"),
+    dict(id="IOS-BCF4", milestone="IOS", area="BC decode fallback", file="tools/x86recomp/src/runtime/gfx/bc_decode.h", test="ios-bc-decode",
+         fault="short block pitch accepted", old="if (columns > pitch / bytes) return false;", new="if (false) return false;", expect="BC short pitch rejected"),
+    dict(id="IOS-BCF5", milestone="IOS", area="BC GPU fallback", file="tools/x86recomp/src/runtime/gfx/gpu_device.cpp", test="ios-bc-upload",
+         fault="unsupported BC allocation retains compressed format", old="if (t.decode_bc) ti.format = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;\n    ti.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER |", new="if (false) ti.format = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;\n    ti.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER |", expect="BC unsupported allocation fallback"),
+    dict(id="IOS-BCF6", milestone="IOS", area="BC GPU fallback", file="tools/x86recomp/src/runtime/gfx/gpu_device.cpp", test="ios-bc-upload",
+         fault="compressed bytes uploaded into BGRA storage", old="      if (t.decode_bc) {", new="      if (false) {", expect="BC decoded upload bytes"),
+
+    dict(id="IOS-TEXT5", milestone="IOS", area="native backspace press", file="platform/ios/game/TouchControls.mm", test="ios-touch-event-origin", fault="omit backspace down", old="[self sendKey:SDL_SCANCODE_BACKSPACE down:YES];", new="", expect="backspace emits exactly paired physical key edges"),
+    dict(id="IOS-TEXT6", milestone="IOS", area="native backspace release", file="platform/ios/game/TouchControls.mm", test="ios-touch-event-origin", fault="omit backspace up", old="[self sendKey:SDL_SCANCODE_BACKSPACE down:NO];", new="", expect="backspace emits exactly paired physical key edges"),
+    dict(id="IOS-TEXT1", milestone="IOS", area="native committed text", file="tools/x86recomp/src/runtime/hle/user32_window.cpp", test="ios-native-text-event",
+         fault="corrupt committed character", old="Post(h, WM_CHAR, text_byte, 1);", new="Post(h, WM_CHAR, text_byte ^ 1u, 1);", expect="actual handler character delivery"),
+    dict(id="IOS-TEXT2", milestone="IOS", area="native committed text provenance", file="tools/x86recomp/src/runtime/hle/native_text_event.h", test="ios-native-text-event",
+         fault="accept ordinary key as committed text", old="event.type != NativeTextByteType()", new="false", expect="ordinary key rejected"),
+    dict(id="IOS-TEXT3", milestone="IOS", area="native text bounds", file="platform/ios/game/TouchTextInput.h", test="ios-touch-text",
+         fault="accept oversized text", old="text.length > 128", new="text.length > 1024", expect="bounded input"),
+    dict(id="IOS-TEXT4", milestone="IOS", area="native text encoding", file="platform/ios/game/TouchTextInput.h", test="ios-touch-text",
+         fault="silently substitute unsupported text", old="allowLossyConversion:NO", new="allowLossyConversion:YES", expect="unrepresentable text rejected"),
+
+]
+
+from launcher_mutants import LAUNCHER_TESTS, LAUNCHER_MUTANTS
+TESTS.update(LAUNCHER_TESTS)
+MUTANTS.extend(LAUNCHER_MUTANTS)
+from game_cheat_mutants import CHEAT_TESTS, CHEAT_MUTANTS
+TESTS.update(CHEAT_TESTS)
+MUTANTS.extend(CHEAT_MUTANTS)
+from camera_follow_mutants import FOLLOW_TESTS, FOLLOW_MUTANTS
+TESTS.update(FOLLOW_TESTS)
+MUTANTS.extend(FOLLOW_MUTANTS)
+from worker_task_mutants import WORKER_TESTS, WORKER_MUTANTS
+TESTS.update(WORKER_TESTS)
+MUTANTS.extend(WORKER_MUTANTS)
+
+from command_popup_mutants import POPUP_TESTS, POPUP_MUTANTS
+TESTS.update(POPUP_TESTS)
+MUTANTS.extend(POPUP_MUTANTS)
+
+# Explicit UIKit simulator/real guest fixture input is required; the bounded
+# tests/ios/command_popup_visibility_mutation.py gate executes these separately.
+POPUP_VISIBILITY_MUTANTS = [dict(
+    id="IOS-POPUP20", file="platform/ios/game/TouchControls.mm",
+    test="test_ios_touch_layout_ui.py",
+    old="BOOL enabled=self.gameplayVisible&&!self.hidden&&!self.editingLayout&&!self.panel&&",
+    new="BOOL enabled=self.gameplayVisible&&!self.hidden&&!self.collapsed&&!self.editingLayout&&!self.panel&&",
+    expect="hidden fixed controls must retain contextual popup",
+)]
+
+from winsock_lan_mutants import LAN_TESTS, LAN_MUTANTS
+TESTS.update(LAN_TESTS)
+MUTANTS.extend(LAN_MUTANTS)
+
+from winsock_iocp_mutants import IOCP_TESTS, IOCP_MUTANTS
+TESTS.update(IOCP_TESTS)
+MUTANTS.extend(IOCP_MUTANTS)
+
+from winsock_acceptex_mutants import ACCEPTEX_TESTS, ACCEPTEX_MUTANTS
+TESTS.update(ACCEPTEX_TESTS)
+MUTANTS.extend(ACCEPTEX_MUTANTS)
+
+from item_pickup_mutants import ITEM_MUTANTS
+MUTANTS.extend(ITEM_MUTANTS)
+
+# Long holds preserve the original right-button semantics and consume release.
+MUTANTS.extend([
+ dict(id="IOS-TC22",milestone="IOS",area="skill long hold",file="platform/ios/game/TouchControlsModel.h",test="ios-touch-controls",fault="hold sends left click",old="{Kind::Button,anchor,3,true},{Kind::Button,anchor,3,false}",new="{Kind::Button,anchor,1,true},{Kind::Button,anchor,1,false}",expect="hold emits one raw right click"),
+ dict(id="IOS-TC23",milestone="IOS",area="skill hold consumption",file="platform/ios/game/TouchControlsModel.h",test="ios-touch-controls",fault="hold release produces duplicate input",old="longPressed=true;cancelCandidate=false;",new="longPressed=false;cancelCandidate=false;",expect="hold consumed without left click or drag"),
+])
+
+from inventory_touch_mutants import INVENTORY_TESTS, INVENTORY_MUTANTS, INVENTORY_UI_MUTANTS
+TESTS.update(INVENTORY_TESTS)
+MUTANTS.extend(INVENTORY_MUTANTS)
+MUTANTS.extend(INVENTORY_UI_MUTANTS)
+
+from chat_prompt_mutants import CHAT_TEXT_MUTANTS, CHAT_UI_MUTANTS, CHAT_EDGE_MUTANTS
+MUTANTS.extend(CHAT_TEXT_MUTANTS)
+
+from skill_hold_mutants import SKILL_UI_MUTANTS
+MUTANTS.extend(SKILL_UI_MUTANTS)
+
+from expanded_keys_mutants import EXPANDED_KEY_UI_MUTANTS, EXPANDED_KEY_HOST_MUTANTS
+MUTANTS.extend(EXPANDED_KEY_UI_MUTANTS)
+MUTANTS.extend(EXPANDED_KEY_HOST_MUTANTS)
+
+# Controls-help UIKit mutants use the dedicated simulator scratch coordinator.
+from controls_help_mutants import CONTROLS_HELP_UI_MUTANTS
+MUTANTS.extend(CONTROLS_HELP_UI_MUTANTS)
+
+from settings_follow_mutants import SETTINGS_FOLLOW_UI_MUTANTS
+MUTANTS.extend(SETTINGS_FOLLOW_UI_MUTANTS)
+
+from hud_presentation_mutants import HUD_TESTS, HUD_MUTANTS
+TESTS.update(HUD_TESTS)
+MUTANTS.extend(HUD_MUTANTS)
+
+from native_viewport_mutants import NATIVE_VIEWPORT_TESTS, NATIVE_VIEWPORT_MUTANTS
+TESTS.update(NATIVE_VIEWPORT_TESTS)
+MUTANTS.extend(NATIVE_VIEWPORT_MUTANTS)
+
+from hidden_hud_input_mutants import HIDDEN_HUD_INPUT_TESTS, HIDDEN_HUD_INPUT_MUTANTS
+TESTS.update(HIDDEN_HUD_INPUT_TESTS)
+MUTANTS.extend(HIDDEN_HUD_INPUT_MUTANTS)
+
+# UIKit art checks need an explicitly owned simulator and local visual fixtures.
+# Executed by tests/ios/touch_artwork_mutation_gate.py, not the host-only runner.
+IOS_TOUCH_ARTWORK_MUTANTS = [
+ ("ART-UI-MAP", "TouchButtonArtwork.h", '@"attack":@2', '@"attack":@3',
+  "art semantic order matches independent brief"),
+ ("ART-UI-RACE", "TouchButtonArtwork.h", '@"TouchBadgesNightElf-v2",@"TouchBadgesUndead-v2"', '@"TouchBadgesUndead-v2",@"TouchBadgesNightElf-v2"',
+  "racial theme and crop match inspected source attack tile"),
+ ("ART-UI-CROP", "TouchButtonArtwork.h", "int col=int(index%6)", "int col=int((index+1)%6)",
+  "racial theme and crop match inspected source attack tile"),
+ ("ART-UI-CACHE", "TouchButtonArtwork.h", "if(cached)return cached;", "if(cached){ /* ignored cache */ }",
+  "warm artwork lookup uses bounded cache"),
+ ("ART-UI-BOUND", "TouchButtonArtwork.h", "size.width>256", "size.width>8192",
+  "art allocations reject invalid size race and index"),
+ ("ART-UI-SHELF", "TouchControls.mm", "CGRectMake(3,h*.79,MAX(0,w-6),h*.19)", "CGRectMake(3,h*.55,MAX(0,w-6),h*.19)",
+  "localized captions remain inside empty artwork shelf"),
+ ("ART-UI-WIDE", "TouchControls.mm", "self.wideBadge?CGRectMake(h+2,2", "self.wideBadge?CGRectMake(4,2",
+  "wide utility artwork stays beside caption"),
+ ("ART-UI-FALLBACK", "TouchControls.mm", 'glyph.image=[UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:d*.38 weight:UIImageSymbolWeightSemibold]];', 'glyph.image=nil;',
+  "unavailable artwork has visible native fallback"),
+]
+
+IOS_TOUCH_CHROME_MUTANTS = [
+ ("CHROME-PANEL-CAPS", "TouchButtonArtwork.h", "UIEdgeInsetsMake(32,32,32,32)", "UIEdgeInsetsMake(16,16,16,16)",
+  "large panel raster keeps fixed size racial corners"),
+ ("CHROME-POPUP", "TouchControls.mm", "RFApplyTouchChrome(self.commandPopup,[self race]);", "/* command frame skin omitted */",
+  "popup frame uses player racial material"),
+ ("CHROME-STATUS", "TouchControls.mm", "self.status.textColor=[self accent];", "self.status.textColor=Gold();",
+  "editor status follows racial accent"),
+ ("CHROME-SETTINGS", "TouchControls.mm", "RFApplyTouchChrome(self.panel,[self race]);", "/* settings racial skin omitted */",
+  "settings panel uses matching racial material"),
+ ("CHROME-RACE-NAMES", "TouchControls.mm", '@[@"人类 · 皇家蓝金",@"兽人 · 赤铁战纹",@"暗夜精灵 · 月银翡翠",@"亡灵 · 幽绿骨甲"]', '@[@"人类 · 皇家蓝金",@"兽人 · 赤铁战纹",@"亡灵 · 幽绿骨甲",@"暗夜精灵 · 月银翡翠"]',
+  "settings racial names match actual skin indices"),
+ ("CHROME-RACE", "TouchButtonArtwork.h", "CGRectMake(part*362,race*362,362,362)", "CGRectMake(part*362,((race+1)%4)*362,362,362)",
+  "complete racial joystick base and thumb use independent painted sprites"),
+ ("CHROME-THUMB", "TouchControls.mm", "UIImage* thumb=RFTouchChromeArtwork(self.artworkRace,1);", "UIImage* thumb=RFTouchChromeArtwork(self.artworkRace,0);",
+  "complete racial joystick base and thumb use independent painted sprites"),
+ ("CHROME-TRAVEL", "TouchControls.mm", "self.displacement.x*self.bounds.size.width*.289", "self.displacement.x*self.bounds.size.width*.1",
+  "complete racial joystick base and thumb use independent painted sprites"),
+ ("CHROME-CAPS", "TouchButtonArtwork.h", "UIEdgeInsetsMake(16,16,16,16)", "UIEdgeInsetsMake(0,0,0,0)",
+  "panel chrome preserves nine-slice corners"),
+ ("CHROME-LAYER", "TouchButtonArtwork.h", "[skin drawInRect:self.bounds];", "[[UIImage imageWithCGImage:skin.CGImage] drawInRect:self.bounds];",
+  "large panel raster keeps fixed size racial corners"),
+ ("CHROME-CACHE", "TouchButtonArtwork.h", "if(image)return image;", "if(image){ /* bypass cache */ }",
+  "chrome lookup reuses bounded component cache"),
+ ("CHROME-LIVE", "TouchControls.mm", "[stick setBackgroundImage:nil forState:UIControlStateNormal];", "/* rectangular background mistakenly retained */",
+  "live joystick keeps round painted well without rectangular button chrome"),
+ ("CHROME-PALETTE", "TouchControls.mm", "RFApplyTouchChrome(self.palette,[self race]);", "/* palette chrome mistakenly omitted */",
+  "actual editor palette uses racial panel chrome"),
+]
+
+# Control-group membership: host model plus production UIKit/guest-owner bridge.
+TESTS["ios-control-groups"]="test_ios_control_groups.py"
+IOS_CONTROL_GROUP_HOST_MUTANTS = [
+ ("GROUP-EXACT", "ControlGroups.h", "if(count!=selected.count)continue;", "if(count!=selected.count)continue; if(i==0)continue;", "group matches unordered full selection"),
+ ("GROUP-ORDER", "ControlGroups.h", "std::sort(out.units.begin(),out.units.begin()+out.count);", "/* order not canonicalized */", "group matches unordered full selection"),
+ ("GROUP-IDENTITY", "ControlGroups.h", "!word(u.address,0x10,u.generation)", "!word(u.address,0x10,vt)", "unit generation participates in identity"),
+ ("GROUP-TEN", "ControlGroups.h", "i<10;++i", "i<9;++i", "all matching groups including ten"),
+ ("GROUP-BOUND", "ControlGroups.h", "out.count>256", "out.count>512", "selection count bounded"),
+ ("GROUP-CYCLE", "ControlGroups.h", "if(node&&node<0x80000000u)return false;", "/* accept trailing cycle */", "cycle rejected"),
+ ("GROUP-SESSION", "ControlGroups.h", "check!=state", "false", "session mutation rejected"),
+ ("GROUP-EXPIRY", "ControlGroups.h", "now-born<=750", "now-born<=75000", "stale snapshot hidden"),
+ ("GROUP-ZERO", "ControlGroups.h", "digit=='0'?9", "digit=='0'?0", "digit mapping including zero"),
+]
+for ident,file,old,new,expect in IOS_CONTROL_GROUP_HOST_MUTANTS:
+ MUTANTS.append(dict(id=ident,milestone="IOS",area="control group membership",file="platform/ios/game/"+file,test="ios-control-groups",fault=ident,old=old,new=new,expect=expect))
+IOS_CONTROL_GROUP_UI_MUTANTS = [
+ ("GROUP-LANGUAGE", "TouchControls.mm", '[[self text:@"编队编号"] isEqual:@"Group"]?@"Group":@"编队"', '@"编队"', "explicit group language override"),
+ ("GROUP-OWNER", "CommandPopup.cpp", "groups::publish(groups::readSnapshot(read),groupNow);", "groups::publish({},groupNow);", "owner group membership reaches localized badge"),
+ ("GROUP-BADGE", "TouchControls.mm", "self.groupBadge.hidden=!self.gameplayVisible", "self.groupBadge.hidden=YES||!self.gameplayVisible", "owner group membership reaches localized badge"),
+ ("GROUP-HIGHLIGHT", "TouchControls.mm", "BOOL active=selectedGroup||", "BOOL active=", "only matched group button highlights"),
+ ("GROUP-BINDING", "TouchControls.mm", "groups::digitGroup(char([binding characterAtIndex:0]))", "groups::digitGroup(char([b.actionID characterAtIndex:5]))", "remapped group button follows its actual key"),
+]
+
+# Native hero/idle-worker portrait relocation and direct-touch ownership.
+from portrait_mutants import PORTRAIT_TESTS, PORTRAIT_MUTANTS
+TESTS.update(PORTRAIT_TESTS)
+MUTANTS.extend(PORTRAIT_MUTANTS)
+
+# Circular touch artwork and original hero ability dispatch/aiming.
+TESTS['ios-hero-skills']='test_ios_hero_skills.py'
+IOS_HERO_HOST_MUTANTS = [
+ ('HERO-LEASE-RELEASE','CommandPopup.cpp','hit=pending.consume(ticket,SDL_GetTicks(),state,0);frame=pendingFrame;','hit=pending.consume(ticket,SDL_GetTicks(),state,0);frame=pendingFrame;if(!hit.valid)return;','stale hero dispatch releases queue without a roof pick or reset','bridge'),
+ ('HERO-LEASE-TICKET','CommandPopup.cpp','if(!pending.owns(ticket))return;','if(false)return;','duplicate old hero ticket cannot erase the newer command','bridge'),
+ ('HERO-OWNER','HeroSkillModel.h','owner==(slot&0xffff)','owner<16','enemy hero has no controllable skill dock','model'),
+ ('HERO-FLAG','HeroSkillModel.h','!(flags&0x40000000)','true','original hero exclusion flag','model'),
+ ('HERO-MIXED','HeroSkillModel.h','state.selection.count!=1','!state.selection.count','ambiguous mixed selection not a guessed hero','model'),
+ ('HERO-ORDERS','HeroSkillModel.h','case 851986:','case 999999:','real ability order slots retained, move and attack omitted','model'),
+ ('HERO-CANCEL','HeroSkillModel.h','>156','>1000','outside stick cancel radius sends no cast','model'),
+ ('HERO-INSPECT','HeroSkillModel.h','!cancelled()&&!inspected','!cancelled()','inspection does not cast on release','model'),
+ ('HERO-ASPECT','HeroSkillModel.h','*.4*aspect','*.4','vertical aiming respects screen aspect and world bounds','model'),
+ ('HERO-AUTO-CAPTURE','CommandPopup.cpp','captureHero(dev,w,h);advanceDeferred();','if(w<0)captureHero(dev,w,h);advanceDeferred();','hero skills captured automatically without a world pick','bridge'),
+ ('HERO-TARGET-BIND','CommandPopup.cpp','if(words[0]!=request.command[0]||words[1]!=request.command[1]||words[2]!=request.command[2])return false;','/* accept any original target mode payload */','unrelated original target order cannot finish skill drag','bridge'),
+ ('HERO-TARGET-IDENTITY','CommandPopup.cpp','else if(words!=request.identity)return false;','else if(false)return false;','recycled target controller command rejected','bridge'),
+ ('HERO-TARGET-GENERATION','CommandPopup.cpp','current.selection!=request.state.selection||','false||','hero generation changed before target rejects','bridge'),
+ ('HERO-SUPERSEDE','CommandPopup.cpp','if(skillPending.ticket||skillGuard.ticket){skillPending={};skillGuard={};','if(false){skillPending={};skillGuard={};','superseded aim never finishes later','bridge'),
+ ('HERO-NO-STALL','CommandPopup.cpp','inventoryPending.ticket||pendingWindow||(motion&&','inventoryPending.ticket||skillPending.ticket||pendingWindow||(motion&&','new skill supersedes pending aim without a 750ms input stall','bridge'),
+ ('HERO-INVENTORY-REPLACE','CommandPopup.cpp','if((button!=0&&button!=3)||(button==0&&target)','if(skillPending.ticket||(button!=0&&button!=3)||(button==0&&target)','inventory command supersedes pending skill aim','bridge'),
+ ('HERO-POPUP-REPLACE','CommandPopup.cpp','if(inventoryPending.ticket||(button!=0&&button!=1&&button!=3)','if(skillPending.ticket||inventoryPending.ticket||(button!=0&&button!=1&&button!=3)','popup command supersedes pending skill aim','bridge'),
+ ('HERO-SLOT','CommandPopup.cpp','pendingWindow=window;pendingFrame=frame;pendingButton=button;pendingHero=true;', 'pendingWindow=window;pendingFrame=frame;pendingButton=3;pendingHero=true;','hero ability click uses original slot not QWER','bridge'),
+]
+for ident,file,old,new,expect,kind in IOS_HERO_HOST_MUTANTS:
+ MUTANTS.append(dict(id=ident,milestone='IOS',area='hero skill controls',file='platform/ios/game/'+file,test='ios-hero-skills' if kind=='model' else 'ios-command-popup',fault=ident,old=old,new=new,expect='FAIL '+expect))
+IOS_HERO_UI_MUTANTS = [
+ ('HERO-UI-PHONE-CTRL','TouchControls.mm','else if([ident isEqual:@"control"]&&r.size.height<420)preferred=leftBottom(3.35,1.5);','/* restore overlapping sticky Ctrl row on phone */','notched phone sticky Ctrl clears centered palette','hero'),
+ ('HERO-UI-PHONE-PALETTE','TouchControls.mm','preferred=leftBottom(3.05,5);','preferred=leftBottom(3.35,5);','notched phone follow control clears centered palette','hero'),
+ ('HERO-UI-AIM-OWNER','HeroSkillPanel.inc','if(self.dock.aimView.owner==self){','if(true){','hidden neighbor cannot erase active skill reticle','hero'),
+ ('HERO-UI-EXTRA-LABEL','TouchControls.mm','if(slot)title=[title stringByAppendingFormat:@" %@",slot];','title=[title stringByAppendingFormat:@" %@",slot];','extra skill editor labels have valid localized ordinals','hero'),
+ ('HERO-UI-RETICLE','HeroSkillPanel.inc','[b updateSnapshot:frame];[b refreshAim];','[b updateSnapshot:frame];','stationary held aim follows updated hero and camera','hero'),
+ ('HERO-UI-CONCURRENT','HeroSkillPanel.inc','b.exclusiveTouch=NO','b.exclusiveTouch=YES','skill aiming allows concurrent camera and action controls','hero'),
+ ('HERO-UI-EXTRA-EDITOR','TouchControls.mm','{"skill5","技能5","",3','{"skillUnused","技能5","",3','all twelve hero skill positions participate in layout editor','hero'),
+ ('HERO-UI-EXTRA-POSITIONS','TouchControls.mm','self.heroDock.positions=skillPositions;','self.heroDock.positions=[skillPositions subarrayWithRange:NSMakeRange(0,4)];','extended hero skill circles do not overlap','hero'),
+ ('HERO-UI-EXTRA-CUSTOM','TouchControls.mm','NSArray* n=self.preferences[@"positions"][@(a.ident)];','NSArray* n=self.preferences[@"positions"][@(a.ident)];if([@(a.ident) isEqual:@"skill5"])n=nil;','extra hero skill position survives validation and reaches dock','hero'),
+ ('HERO-UI-OPACITY','TouchControls.mm','self.heroDock.alpha=[self.preferences[@"opacity"] doubleValue];','self.heroDock.alpha=1;','hero dock respects saved button opacity','hero'),
+ ('HERO-UI-HIDDEN','TouchControls.mm','hidden=i<skillIDs.count&&[self.preferences[@"hiddenIcons"][skillIDs[i]] boolValue]','hidden=NO','extra hero skills respect individual saved hiding','hero'),
+ ('HERO-UI-COLLAPSE','TouchControls.mm','smartSkillsVisible=!self.collapsed&&','smartSkillsVisible=','hide all controls also hides automatic hero dock','hero'),
+ ('HERO-UI-GROUP','TouchControls.mm','(!self.preferences[@"groups"][@"3"]||[self groupVisible:3])','YES','explicit disabled skill group hides automatic hero dock','hero'),
+ ('HERO-UI-TAP','HeroSkillPanel.inc','if(intent==popup::SkillAim::Tap)','if(false)','hero tap dispatches actual skill slot','hero'),
+ ('HERO-UI-AIM','HeroSkillPanel.inc','else if(intent==popup::SkillAim::Cast&&!_autoLane&&_frame->heroOrigin)','else if(false)','aim release queues target toward finger deflection','hero'),
+ ('HERO-UI-MULTITOUCH','HeroSkillPanel.inc','_contacts.count!=1','NO','multitouch stays cancelled until every contact lifts','hero'),
+ ('HERO-UI-AUTOCAST','HeroSkillPanel.inc','target:std::nullopt button:3','target:std::nullopt button:1','lower chevron downward gesture retains autocast','hero'),
+ ('HERO-UI-CIRCLE','HeroSkillPanel.inc','b.artwork=RFCircularArtwork([UIImage imageWithCGImage:crop],b.bounds.size,accent,surface,NO)','b.artwork=[UIImage imageWithCGImage:crop]','round controls have transparent corners, not square frames','hero'),
+ ('HERO-UI-SPACING','TouchControls.mm','x[]={4.05,4.25,3.55,2.4},y[]={.65,2,3.25,3.5}','x[]={4.05,4.25,3.55,2.6},y[]={.65,2,3.25,3.65}','default hero skill circles have a visible gap','hero'),
+ ('HERO-UI-FILL','TouchButtonArtwork.h','d*.68,d*.62):well;','d*.68,d*.62):CGRectInset(well,d*.10,d*.10);','spell art fills circular well without an inset square','hero'),
+ ('HERO-UI-POPUP-CIRCLE','CommandPopupPanel.inc','RFCircularArtwork([UIImage imageWithCGImage:crop],b.bounds.size,accent,self.backgroundColor,NO)','[UIImage imageWithCGImage:crop]','round controls have transparent corners, not square frames','popup'),
+]
+
+
+# Optional hero joystick: documented TFT Move/Stop orders, saved camera default.
+TESTS['ios-hero-movement']='test_ios_hero_movement.py'
+IOS_HERO_MOVEMENT_HOST_MUTANTS = [
+ ('HM-DEADZONE','HeroMovementModel.h','if(length<=.22)','if(length<=.01)','dead zone cannot issue hero move','model'),
+ ('HM-PACING','HeroMovementModel.h','now-last<160','now-last<16','held move rate bounded to 160ms','model'),
+ ('HM-HOLD','HeroMovementModel.h','return Intent::Move;','return Intent::None;','hero stick starts immediately','model'),
+ ('HM-NORMALIZE','HeroMovementModel.h','p.y/std::max(1.,length)','p.y','hero vector is finite and normalized','model'),
+ ('HM-STOP','HeroMovementModel.h','stopping=true;release=0;','stopping=false;release=0;','neutral requests immediate original stop','model'),
+ ('HM-SUSPEND','HeroMovementModel.h','void suspend(){blocked=held;stopping=false;}','void suspend(){blocked=false;stopping=false;}','spell aim pauses repeated move','model'),
+ ('HM-IDENTITY','HeroMovementModel.h','if(current!=selection){blocked=held;stopping=false;return Intent::None;}','if(false&&current!=selection){blocked=held;stopping=false;return Intent::None;}','changed selection generation rejects move','model'),
+ ('HM-RETRY','HeroMovementModel.h','now-release>750','now-release>75000','stop retry expires after 750ms','model'),
+ ('HM-CLOCK','HeroMovementModel.h','now<last||now-last<160','now-last<160','backward clock cannot flood commands','model'),
+ ('HM-CANCEL','HeroMovementModel.h','void cancel(){*this={};}','void cancel(){}','invalid vector cancels without commands','model'),
+ ('HM-ORDER','HeroMovementModel.h','stop?851972u:851986u','stop?851972u:851983u','completed aimed spell allows new hero movement','bridge'),
+ ('HM-OWNER','CommandPopup.cpp','if(!valid||(motionRequest&&!ownedHero(read,state)))return;','if(!valid)return;','movement dispatch rejects hero ownership changes','bridge'),
+ ('HM-QUEUED','CommandPopup.cpp','if(pendingMotion){pending.reset();','if(false){pending.reset();','skill release itself preempts queued movement','bridge'),
+ ('HM-GUARD','CommandPopup.cpp','const auto request=skillPending.motion?skillPending:(skillGuard.motion?skillGuard:SkillRequest{});','const auto request=skillPending.motion?skillPending:SkillRequest{};','suspend revokes paced movement target guard','bridge'),
+ ('HM-DEFER','CommandPopup.cpp','deferredSkill={frame,slot,window,target,button};return true;','deferredSkill={frame,slot,window,target,button};return false;','quick skill waits for original Move cancellation','bridge'),
+ ('HM-ESCAPE','CommandPopup.cpp','if(!window||SDL_GetWindowID(window)!=request.window||!skillController(request,false))return;','if(!window||SDL_GetWindowID(window)!=request.window)return;','cancel cannot Escape an unrelated original controller','bridge'),
+ ('HM-ARTWORK','CommandPopup.cpp','if(motion.ticket&&skillController(motion,true))','if(false&&motion.ticket&&skillController(motion,true))','verified Move target transition preserves skill dock','bridge'),
+ ('HM-INFLIGHT','CommandPopup.cpp','if(motionRequest&&motionEpoch!=epoch)cancelMotionLocked();','if(false&&motionRequest&&motionEpoch!=epoch)cancelMotionLocked();','mid-dispatch skill cancels Move before targeting','bridge'),
+ ('HM-OFFERED','CommandPopup.cpp','if(pendingHero){pending.reset();','if(false){pending.reset();','new gesture revokes deferred skill already offered to SDL','bridge'),
+ ('HM-SPELL-COMPLETE','CommandPopup.cpp','if(skillGuard.ticket){skillGuard={};','if(skillGuard.motion){skillGuard={};','completed aimed spell allows new hero movement','bridge'),
+ ('HM-COMPLETE','CommandPopup.cpp','value.sent||value.bound','value.sent','completed Move cannot stall next skill or Escape selection','bridge'),
+ ('HM-SUPERSEDE','CommandPopup.cpp','deferredSkill={};cancelMotionLocked();','cancelMotionLocked();','new explicit gesture revokes older deferred skill','bridge'),
+ ('HM-ITEM-SUPERSEDE','CommandPopup.cpp','void cancelSkillLocked(){deferredSkill={};','void cancelSkillLocked(){','new inventory command revokes older deferred skill','bridge'),
+ ('HM-DEFER-DISPATCH','CommandPopup.cpp','if(motionCancel.request.ticket||motionFlight||!deferredSkill.frame)return;','if(true||motionCancel.request.ticket||motionFlight||!deferredSkill.frame)return;','deferred quick skill reaches original ability slot','bridge'),
+]
+for ident,file,old,new,expect,kind in IOS_HERO_MOVEMENT_HOST_MUTANTS:
+ MUTANTS.append(dict(id=ident,milestone='IOS',area='optional hero movement',file='platform/ios/game/'+file,test='ios-hero-movement' if kind=='model' else 'ios-command-popup',fault=ident,old=old,new=new,expect='FAIL '+expect))
+IOS_HERO_MOVEMENT_UI_MUTANTS = [
+ ('HM-UI-DEFAULT','TouchControls.mm','[heroMovement isKindOfClass:NSNumber.class]&&[heroMovement boolValue]','![heroMovement isKindOfClass:NSNumber.class]||[heroMovement boolValue]','camera stick remains default mode','hero'),
+ ('HM-UI-ROUTE','TouchControls.mm','_stickHero=[self.preferences[@"heroMovement"] boolValue]&&hero!=nullptr;','_stickHero=false;','optional hero stick sends movement without camera pan','hero'),
+ ('HM-UI-SUSPEND','TouchControls.mm','_heroMovement.suspend();popup::suspendHeroMovement();','popup::suspendHeroMovement();','skill gesture preempts move and release Stop','hero'),
+ ('HM-UI-TOGGLE','TouchControls.mm','if(sender.tag<0||sender.tag>6)return;','if(sender.tag<0||sender.tag>5)return;','settings toggle enables optional hero movement','hero'),
+ ('HM-UI-PERSIST','TouchControls.mm','[heroMovement isKindOfClass:NSNumber.class]&&[heroMovement boolValue]','NO','hero movement option persists across overlay creation','hero'),
+]
+
+
+MUTANTS += [
+    dict(id="IOS-DLG1", milestone="IOS", area="diagnostic startup retention", file="platform/ios/game/DiagnosticLogStore.h", test="ios-diagnostic-log", fault="overwrite startup on rotation", old="redirect(1 + unsigned((next - 1) % 2))", new="redirect(0)", expect="keep startup"),
+    dict(id="IOS-DLG2", milestone="IOS", area="diagnostic export bound", file="platform/ios/game/DiagnosticLogStore.h", test="ios-diagnostic-log", fault="ignore byte limit", old="std::min<uint64_t>(uint64_t(st.st_size), limit)", new="std::min<uint64_t>(uint64_t(st.st_size), limit + 1)", expect="export tail bound"),
+    dict(id="IOS-DLG3", milestone="IOS", area="diagnostic export safety", file="platform/ios/game/DiagnosticLogStore.h", test="ios-diagnostic-log", fault="follow exported symlink", old="O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC", new="O_RDONLY | O_NONBLOCK | O_CLOEXEC", expect="symlink excluded"),
+    dict(id="IOS-DLG4", milestone="IOS", area="diagnostic rotation threshold", file="platform/ios/game/DiagnosticLogStore.h", test="ios-diagnostic-log", fault="rotate small log", old="uint64_t(st.st_size) < limit_", new="false", expect="small logs stay"),
+    dict(id="IOS-DMW1", milestone="IOS", area="mouse diagnostic edges", file="platform/ios/game/MouseDiagnostics.h", test="ios-mouse-diagnostics", fault="omit mouse release", old="event->type == SDL_EVENT_MOUSE_BUTTON_DOWN || event->type == SDL_EVENT_MOUSE_BUTTON_UP", new="event->type == SDL_EVENT_MOUSE_BUTTON_DOWN", expect="both mouse edges recorded"),
+    dict(id="IOS-DMW2", milestone="IOS", area="mouse diagnostic position", file="platform/ios/game/MouseDiagnostics.h", test="ios-mouse-diagnostics", fault="replace cursor coordinate", old="event->button.x, event->button.y", new="0.0, event->button.y", expect="mouse identity and position recorded"),
+    {'id': 'IOS-DUI1', 'milestone': 'IOS', 'area': 'abrupt exit diagnostic persistence', 'file': 'platform/ios/game/Diagnostics.mm', 'test': 'ios-diagnostics-ui', 'fault': 'reuse last session', 'old': '@"session%ld",(long)slot', 'new': '@"session%ld",(long)0', 'expect': 'previous_session'},
+    dict(id="IOS-DUI2", milestone="IOS", area="runtime diagnostic reports", file="platform/ios/game/Diagnostics.mm", test="ios-diagnostics-ui", fault="omit fatal and watchdog files", old="i < MIN(files.count, 3u)", new="i < 0", expect="runtime_reports"),
+    {'id': 'IOS-DUI3', 'milestone': 'IOS', 'area': 'diagnostic report allowlist', 'file': 'platform/ios/game/Diagnostics.mm', 'test': 'ios-diagnostics-ui', 'fault': 'include unrelated text files', 'old': '[file.lastPathComponent hasPrefix:[kind stringByAppendingString:@"-"]]', 'new': 'YES', 'expect': 'private_excluded'},
 ]

@@ -1,0 +1,19 @@
+{
+  "file": "TouchChrome-v3.png",
+  "sha256": "46cd22d0d81c540b275fa14d3ca4d80665d91b26e485440a76ba38b758f96793",
+  "width": 1086,
+  "height": 1448,
+  "cell": 362,
+  "rows": [
+    "Human",
+    "Orc",
+    "NightElf",
+    "Undead"
+  ],
+  "columns": [
+    "joystick-base",
+    "joystick-thumb",
+    "nine-slice-frame"
+  ],
+  "alpha": true
+}

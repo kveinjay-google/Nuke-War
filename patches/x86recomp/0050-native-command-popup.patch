@@ -1,0 +1,128 @@
+diff --git a/src/runtime/hle/present.h b/src/runtime/hle/present.h
+--- a/src/runtime/hle/present.h
++++ b/src/runtime/hle/present.h
+@@ -5,6 +5,7 @@
+ // reports), then pumps window events and ticks the watchdog.
+ 
+ #include <cstdint>
++#include <atomic>
+ #include <memory>
+ #include <string>
+ 
+@@ -14,6 +15,8 @@
+ 
+ // Zero restores uncapped presentation. Positive values are bounded to 120.
+ void SetPresentationMaxFPS(int fps);
++using PresentObserver=void(*)(gfx::Device&,int,int);
++inline std::atomic<PresentObserver> presentObserver{nullptr};
+ void PresentFrame(gfx::Device& dev, int w, int h);
+ // Saves the next presented frame as $<ID>_SHOT_DIR/<name>.bmp (main thread).
+ void RequestShot(const std::string& name);
+diff --git a/src/runtime/hle/present.cpp b/src/runtime/hle/present.cpp
+--- a/src/runtime/hle/present.cpp
++++ b/src/runtime/hle/present.cpp
+@@ -71,6 +71,7 @@
+     WarnF("shot: %s (frame %d)\n", g_shot_name.c_str(), frame);
+     g_shot_name.clear();
+   }
++  if(auto observer=presentObserver.load())observer(dev,w,h);
+   dev.Present();
+   RecordPresentedFrame();
+   // Loading screens present without pumping messages; keep answering the
+diff --git a/src/runtime/hle/user32_window.cpp b/src/runtime/hle/user32_window.cpp
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -35,6 +35,7 @@
+ #include "runtime/hle/native_runtime_options.h"
+ #include "runtime/hle/native_text_event.h"
+ #include "runtime/hle/native_cancel_event.h"
++#include "runtime/hle/native_command_event.h"
+ #include "runtime/hle/native_message_exports.h"
+ #include "runtime/hle/win32.h"
+ #include "runtime/log.h"
+@@ -526,6 +527,10 @@
+ }
+ 
+ void HandleSdlEvent(const SDL_Event& input) {
++  if(input.type==hle::NativeCommandType()){
++    if(uint32_t h=HwndForSdl(input.user.windowID))Post(h,hle::NativeCommandMessage,uint32_t(input.user.code),0);
++    return;
++  }
+   if(input.type==hle::NativeCancelType()){
+     if(uint32_t h=HwndForSdl(input.user.windowID))Post(h,hle::NativeCancelMessage,input.user.code==1?1:0,0);
+     return;
+@@ -1401,7 +1406,7 @@
+   while (SDL_PollEvent(&e)) {
+     // Automated runs take input only from <ID>_TEST_INPUT: their windows
+     // are on someone's desktop and stray clicks must not drive them.
+-    if (Background() && (e.type == hle::NativeCancelType() || e.type == hle::NativeTextByteType() ||
++    if (Background() && (e.type == hle::NativeCommandType() || e.type == hle::NativeCancelType() || e.type == hle::NativeTextByteType() ||
+                          e.type == hle::NativeTouchButtonType() ||
+                          e.type == SDL_EVENT_MOUSE_MOTION ||
+                          e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+@@ -1485,6 +1490,25 @@
+ }
+ 
+ namespace hle {
++void ClickNativeCommand(Ctx& c,uint32_t hwnd,uint32_t proc,int x,int y) {
++  {std::lock_guard<std::recursive_mutex> lock(g_mu);
++   Window* w=Win(hwnd);if(!w||w->destroyed||w->tid!=CurrentThread()->tid||w->wndproc!=proc)return;}
++  int width=0,height=0;ClientAreaSize(hwnd,&width,&height);
++  if(x<0||y<0||x>=width||y>=height||x>32767||y>32767||g_key_down[1].load())return;
++  // The source is the original HUD, not a native world tap: no contextual
++  // right-click translation and no native-selection provenance is attached.
++  struct Restore {Ctx& c;Ctx saved;int x,y;bool down;
++    ~Restore(){c=saved;g_mouse_x=x;g_mouse_y=y;SetKey(1,down);}
++  } restore{c,c,g_mouse_x,g_mouse_y,g_key_down[1].load()!=0};
++  int ox=0,oy=0;WindowOrigin(hwnd,&ox,&oy);g_mouse_x=ox+x;g_mouse_y=oy+y;
++  const uint32_t lp=MkLparam(x,y);
++  CallGuest(c,proc,{hwnd,WM_MOUSEMOVE,MouseKeys(),lp});
++  SetKey(1,true);
++  CallGuest(c,proc,{hwnd,WM_LBUTTONDOWN,MouseKeys(),lp});
++  SetKey(1,false);
++  CallGuest(c,proc,{hwnd,WM_LBUTTONDOWN+1,MouseKeys(),lp});
++}
++
+ namespace {
+ 
+ using namespace win32;
+@@ -2252,9 +2276,17 @@
+   return Send(Arg(c, 0), Arg(c, 1), Arg(c, 2), Arg(c, 3));
+ }
+ 
++
+ HLE("user32.dll", DispatchMessageA, 1) {
+   uint32_t m = Arg(c, 0);
+   uint32_t hwnd = Rd32(m), msg = Rd32(m + 4);
++  if(msg==hle::NativeCommandMessage){
++    uint32_t proc=0;
++    {std::lock_guard<std::recursive_mutex> lock(g_mu);
++     Window* w=Win(hwnd);if(!w||w->destroyed||w->tid!=CurrentThread()->tid)return 0;proc=w->wndproc;}
++    if(auto handler=hle::nativeCommandHandler.load())handler(c,hwnd,proc,Rd32(m+8));
++    return 0;
++  }
+   if(msg==hle::NativeCancelMessage){
+     uint32_t proc=0;
+     {std::lock_guard<std::recursive_mutex> lock(g_mu);
+diff --git a/src/runtime/hle/native_command_event.h b/src/runtime/hle/native_command_event.h
+new file mode 100644
+--- /dev/null
++++ b/src/runtime/hle/native_command_event.h
+@@ -0,0 +1,17 @@
++#pragma once
++#include <SDL3/SDL.h>
++#include <atomic>
++#include "runtime/ctx.h"
++namespace recomp::hle {
++inline constexpr uint32_t NativeCommandMessage=0x8000+0x525;
++using NativeCommandHandler=void(*)(Ctx&,uint32_t hwnd,uint32_t proc,uint32_t ticket);
++inline std::atomic<NativeCommandHandler> nativeCommandHandler{nullptr};
++inline Uint32 NativeCommandType(){static const Uint32 type=SDL_RegisterEvents(1);return type;}
++inline bool PushNativeCommand(SDL_WindowID window,uint32_t ticket){
++ auto type=NativeCommandType();if(!window||!ticket||type==0||type==Uint32(-1))return false;
++ SDL_Event e{};e.type=type;e.user.windowID=window;e.user.code=static_cast<Sint32>(ticket);return SDL_PushEvent(&e);
++}
++// Window-owner only. Coordinates are guest client pixels, already validated by
++// the caller. Updates GetCursorPos/GetKeyState consistently with the messages.
++void ClickNativeCommand(Ctx&,uint32_t hwnd,uint32_t proc,int x,int y);
++}

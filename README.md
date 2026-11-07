@@ -1,3 +1,48 @@
+# Nuke War
+
+Nuke Hour 的 Warcraft III 1.26a 原生 iPadOS / iOS 移植，基于 reFrozen 和固定版本的 x86recomp。
+包含原生启动器、资源与地图导入、触控指挥台、虚拟摇杆、英雄技能操作、键鼠适配及诊断日志导出。
+
+Nuke War is Nuke Hour's native iPadOS / iOS port based on reFrozen. This repository
+contains the launcher, touch controls, platform integration, runtime/recompiler
+patches, tests, original UI artwork, and build tooling.
+
+- 官网 / Website — https://nukehour.com
+- 源码 / Source — https://github.com/kveinjay-google/Nuke-War
+- 构建与当前限制 / Build and current limitations — [iOS source guide](reference/ios/OPEN_SOURCE.md)
+- 许可证 / License — GPL-3.0-or-later, with retained third-party license notices.
+  See [COPYING](COPYING), [Nuke War notice](NUKE-WAR-NOTICE.md), and
+  [third-party notices](THIRD_PARTY_NOTICES.md).
+
+这是非官方爱好者项目，与 Blizzard Entertainment 无隶属、赞助或认可关系。
+运行需要用户合法持有的游戏副本。原始或生成的游戏代码、游戏数据、地图和 CD Key 保留在本地。
+从公开源码构建时，需要在 Mac 上准备自己的输入、生成代码、验证并签名。
+
+This is an unofficial fan project, unaffiliated with Blizzard Entertainment.
+Players must supply their own legally obtained game copy. Original and generated
+game code, game resources, maps and keys remain local. The iOS build requires Mac
+host preparation, locally generated game code, validation, and signing.
+
+## Current verification scope
+
+The complete iPhoneOS App has compiled and linked with optimized runtime and
+local generated game code. TestFlight 0.1.0 (8) was delivered to Apple on
+2026-11-07. That binary delivery does not establish full-match acceptance.
+The iPhone 12 Pro / iOS 16.2 mouse-building-placement crash remains unresolved.
+Optimized exception coverage, cold save/load, and complete ordinary-map and
+specified DotA AI matches remain open acceptance gates. Detailed historical
+observations and evidence references are retained in [iOS status](reference/ios/STATUS.md).
+
+The initial public commit follows the fixed upstream baseline and consolidates
+the current local iOS changes, with device-specific configuration sanitized.
+See [source provenance](reference/ios/OPEN_SOURCE.md).
+
+---
+
+## Upstream reFrozen documentation
+
+The original upstream README follows. Its macOS release claims describe reFrozen.
+
 # reFrozen
 
 Native recompilation of Warcraft III: The Frozen Throne (1.26a) for Apple Silicon, so that

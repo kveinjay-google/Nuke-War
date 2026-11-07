@@ -1,0 +1,40 @@
+--- a/src/runtime/runtime.h
++++ b/src/runtime/runtime.h
+@@ -42,6 +42,9 @@
+     uint32_t value;
+   };
+   std::vector<RegistryDword> registry_dwords;
++  // Explicit platform-owned settings applied on every launch, after loading
++  // persisted user values. Empty by default; ordinary preferences stay intact.
++  std::vector<RegistryDword> registry_overrides;
+ 
+   // Optional: where the game keeps its own cursor and how it scales
+   // pointer movement, for games that re-centre the pointer every frame
+--- a/src/runtime/hle/advapi32.cpp
++++ b/src/runtime/hle/advapi32.cpp
+@@ -84,12 +84,17 @@
+   }
+ }
+ 
++void ApplyPlatformOverrides() {
++  for(const auto& r:Game().registry_overrides){RegValue value{kRegDword,{}};for(int i=0;i<4;i++)value.data.push_back(uint8_t(r.value>>(i*8)));SeedKey(r.key)[Lower(r.name)]=std::move(value);}
++}
++
+ void LoadOnce() {
+   if (g_reg_loaded) return;
+   g_reg_loaded = true;
+   std::ifstream f(RegFile());
+   if (!f) {
+     Seed();
++    ApplyPlatformOverrides();
+     return;
+   }
+   std::string line, key;
+@@ -110,6 +115,7 @@
+       v.data.push_back(uint8_t(std::stoul(hex.substr(i, 2), nullptr, 16)));
+     g_reg[key][name] = v;
+   }
++  ApplyPlatformOverrides();
+ }
+ 
+ std::string RootName(uint32_t h) {

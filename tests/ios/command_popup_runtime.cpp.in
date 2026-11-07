@@ -1,0 +1,55 @@
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <mutex>
+#include <vector>
+#include <array>
+#include <stdexcept>
+#include "runtime/hle/native_command_event.h"
+#include "runtime/hle/input_state.h"
+namespace recomp {
+std::atomic<uint8_t> g_key_down[256],g_key_toggled[256],g_key_pressed_since[256];
+struct Window{bool destroyed=false;uint32_t tid=3,wndproc=0x1234;};
+struct Thread{uint32_t tid=3;};
+Thread thread;Window window;std::recursive_mutex g_mu;
+int g_mouse_x=42,g_mouse_y=84;bool throws=false;
+Window* Win(uint32_t h){return h==1?&window:nullptr;}
+Thread* CurrentThread(){return &thread;}
+void ClientAreaSize(uint32_t,int* w,int* h){*w=2360;*h=1640;}
+void WindowOrigin(uint32_t,int* x,int* y){*x=10;*y=20;}
+void SetKey(uint8_t key,bool value){g_key_down[key].store(value);}
+uint32_t MouseKeys(){return (g_key_down[1].load()?1:0)|(g_key_down[2].load()?2:0);}
+uint32_t MkLparam(int x,int y){return uint32_t(x)|(uint32_t(y)<<16);}
+constexpr uint32_t WM_MOUSEMOVE=0x200,WM_LBUTTONDOWN=0x201;
+std::vector<std::array<uint32_t,4>> calls;
+uint32_t CallGuest(Ctx& c,uint32_t proc,std::initializer_list<uint32_t> args){
+ if(proc!=0x1234||args.size()!=4)abort();auto it=args.begin();std::array<uint32_t,4> values{};for(auto& v:values)v=*it++;
+ calls.push_back(values);if(g_mouse_x!=2010||g_mouse_y!=1520)abort();c.eax=999;c.esp-=16;
+ if(throws)throw std::runtime_error("guest");return 0;
+}
+namespace hle {
+@HELPER@
+}
+}
+void check(bool b,const char* why){if(!b){fprintf(stderr,"FAIL %s\n",why);exit(1);}}
+int main(){using namespace recomp;
+ Ctx c{};c.eax=123;c.esp=0x10000;
+ hle::ClickNativeCommand(c,1,0x1234,2000,1500);
+ check(calls==std::vector<std::array<uint32_t,4>>{{1,0x200,0,0x05dc07d0},{1,0x201,1,0x05dc07d0},{1,0x202,0,0x05dc07d0}},"original move down up and key state");
+ check(c.eax==123&&c.esp==0x10000&&g_mouse_x==42&&g_mouse_y==84&&!g_key_down[1].load(),"all context and pointer/key state restored");
+ calls.clear();thread.tid=4;hle::ClickNativeCommand(c,1,0x1234,2000,1500);check(calls.empty(),"foreign owner rejected");thread.tid=3;
+ window.destroyed=true;hle::ClickNativeCommand(c,1,0x1234,2000,1500);check(calls.empty(),"destroyed window rejected");window.destroyed=false;
+ hle::ClickNativeCommand(c,1,0x5678,2000,1500);check(calls.empty(),"changed wndproc rejected");
+ hle::ClickNativeCommand(c,1,0x1234,2360,1500);check(calls.empty(),"out of bounds rejected");
+ g_key_down[1]=1;hle::ClickNativeCommand(c,1,0x1234,2000,1500);check(calls.empty(),"held physical button does not mix gestures");g_key_down[1]=0;
+ calls.clear();hle::ClickNativeCommand(c,1,0x1234,2000,1500,3);
+ check(calls==std::vector<std::array<uint32_t,4>>{{1,0x200,0,0x05dc07d0},{1,0x204,2,0x05dc07d0},{1,0x205,0,0x05dc07d0}},"right command has original Win32 messages and MK_RBUTTON");
+ check(!g_key_down[2].load()&&c.eax==123&&g_mouse_x==42,"right command restores state");
+ calls.clear();hle::ClickNativeCommand(c,1,0x1234,2000,1500,2);check(calls.empty(),"invalid command button rejected");
+ g_key_down[2]=1;hle::ClickNativeCommand(c,1,0x1234,2000,1500,3);check(calls.empty(),"held physical right button rejected");g_key_down[2]=0;
+ throws=true;try{hle::ClickNativeCommand(c,1,0x1234,2000,1500,3);check(false,"right fault propagated");}catch(const std::runtime_error&){}
+ check(!g_key_down[2].load()&&c.eax==123&&g_mouse_x==42,"right exception restores state");
+ throws=true;try{hle::ClickNativeCommand(c,1,0x1234,2000,1500);check(false,"original fault propagated");}catch(const std::runtime_error&){}
+ check(c.eax==123&&c.esp==0x10000&&g_mouse_x==42&&g_mouse_y==84&&!g_key_down[1].load(),"exception restores all state");
+ puts("PASS production runtime original HUD click helper");
+}

@@ -1,0 +1,271 @@
+#include <SDL3/SDL.h>
+#include "runtime/hle/touch_pointer.h"
+#include "runtime/hle/native_touch_event.h"
+#include "runtime/hle/native_cancel_event.h"
+#include "runtime/hle/input_state.h"
+#include "runtime/hle/native_runtime_options.h"
+#include "runtime/gfx/device.h"
+#include <algorithm>
+#include <mutex>
+#include <vector>
+#include <cstdio>
+#include <cstdlib>
+extern "C" {
+int SDL_AddTouch(SDL_TouchID, SDL_TouchDeviceType, const char*);
+void SDL_SendTouch(Uint64,SDL_TouchID,SDL_FingerID,SDL_Window*,SDL_EventType,float,float,float);
+void SDL_SendTouchMotion(Uint64,SDL_TouchID,SDL_FingerID,SDL_Window*,float,float,float);
+void SDL_SendMouseMotion(Uint64,SDL_Window*,SDL_MouseID,bool,float,float);
+}
+namespace hle=recomp::hle;
+using recomp::RawInput;
+int g_mouse_x=400,g_mouse_y=300,g_real_x=0,g_real_y=0;
+bool g_pointer_inside=false;
+constexpr SDL_MouseID kTestPointer=1234;
+struct { bool on=true; unsigned hwnd=1; int l=0,t=0,r=800,b=600; } g_clip;
+struct Window { unsigned class_style=0; } window;
+std::recursive_mutex g_mu;
+constexpr unsigned WM_MOUSEMOVE=0x200,WM_LBUTTONDOWN=0x201,WM_RBUTTONDOWN=0x204,WM_MBUTTONDOWN=0x207,WM_MOUSEWHEEL=0x20a,CS_DBLCLKS=8;
+struct Msg { unsigned type; int x,y; bool native; unsigned keys; };
+std::vector<Msg> messages;
+std::vector<int> deltas,wheelDeltas,buttonEdges;
+std::atomic<uint8_t> g_key_down[256];
+unsigned HwndForSdl(SDL_WindowID id) { return id?1:0; }
+void WindowOrigin(unsigned,int* x,int* y) { *x=0; *y=0; }
+SDL_Window* testWindow=nullptr;
+// Window geometry boundary. The actual ClientPoint body is separately executed
+// by test_ios_hud_presentation.py, including its equal-size and bypass paths.
+void ClientPoint(unsigned,float x,float y,int* px,int* py,bool original=false) {
+ int w,h;SDL_GetWindowSize(testWindow,&w,&h);recomp::gfx::FramePoint(800,600,w,h,x,y,px,py);
+ if(!original)if(auto mapper=hle::nativeFramePointMapper.load())mapper(800,600,px,py);
+}
+void GameClientSize(const Window&,int* w,int* h){*w=800;*h=600;}
+namespace gfx=recomp::gfx;
+@GEOMETRY@
+bool Background() {return false;}
+void AttachClip() {}
+bool ExclusiveSize(unsigned,int* w,int* h) {*w=800;*h=600;return true;}
+void recomp::EmitRawInput(RawInput::Kind k,unsigned char,int v) {if(k==RawInput::MouseX||k==RawInput::MouseY)deltas.push_back(v);else if(k==RawInput::Wheel)wheelDeltas.push_back(v);else if(k==RawInput::MouseButton)buttonEdges.push_back(v);}
+unsigned MouseKeys(){return 0;}
+unsigned MkLparam(int x,int y){return unsigned(x&65535)|(unsigned(y&65535)<<16);}
+void Post(unsigned,unsigned type,unsigned keys,unsigned lp,bool native=false){messages.push_back({type,int(lp&65535),int(lp>>16),native,keys});}
+void SetKey(unsigned char key,bool down){g_key_down[key]=down;}
+Window* Win(unsigned){return &window;}
+@TARGET_HELPERS@ @TARGET@ @DECODE@ switch(e.type) {
+@HANDLERS@
+default:break;
+}}
+void Expect(bool ok,const char* name){if(!ok){fprintf(stderr,"FAIL %s: %s\n",name,SDL_GetError());exit(1);}}
+void Pump(){ SDL_Event e; while(SDL_PollEvent(&e)) Handle(e); PumpNativeTargetTap(); }
+void Recenter(){g_mouse_x=400;g_mouse_y=300;}
+void Tap(SDL_Window* w,float x,float y){SDL_SendTouch(0,1,1,w,SDL_EVENT_FINGER_DOWN,x,y,1);Pump();SDL_SendTouch(0,1,1,w,SDL_EVENT_FINGER_UP,x,y,0);Pump();}
+int main(){
+@HINTS@
+Expect(SDL_GetVersion()==SDL_VERSIONNUM(3,4,18),"pinned SDL version");
+Expect(SDL_Init(SDL_INIT_VIDEO),"SDL init");
+SDL_Window* w=SDL_CreateWindow("touch-chain",800,600,0);Expect(w,"window");
+testWindow=w;
+// Atomic target goes through the same production motion/button handlers on
+// both hosts. Capture posted messages and real DirectInput edges separately.
+messages.clear();buttonEdges.clear();Recenter();
+Expect(hle::PushNativeTargetTap(SDL_GetWindowID(w),.55f,.58f),"atomic target queued");Pump();
+Expect(messages.size()==1&&buttonEdges.empty(),"target motion precedes button by an update interval");
+SDL_Delay(45);Pump();
+Expect(messages.size()==2&&g_key_down[1].load(),"target button stays held for a game update");
+SDL_Delay(85);Pump();
+Expect(messages.size()==3&&messages[0].type==WM_MOUSEMOVE&&
+       messages[1].type==WM_LBUTTONDOWN&&messages[1].native&&
+       messages[2].type==WM_LBUTTONDOWN+1&&!messages[2].native,
+       "atomic target posts motion then one native down and ordinary release");
+Expect(messages[1].x==440&&messages[1].y==348&&g_mouse_x==440&&g_mouse_y==348,
+       "atomic target synchronizes guest cursor and absolute point");
+Expect(buttonEdges==std::vector<int>({1,0})&&!g_key_down[1].load(),
+       "atomic target emits balanced DirectInput without held key");
+for(int key:{1,2,4}){
+ messages.clear();buttonEdges.clear();g_key_down[key]=1;
+ Expect(hle::PushNativeTargetTap(SDL_GetWindowID(w),.55f,.58f),"held-button target queued");Pump();
+ Expect(messages.empty()&&buttonEdges.empty()&&g_key_down[key].load(),"atomic target cannot mix physical gestures");
+ g_key_down[key]=0;
+}
+Expect(!hle::PushNativeTargetTap(0,.5f,.5f)&&!hle::PushNativeTargetTap(SDL_GetWindowID(w),NAN,.5f)&&
+       !hle::PushNativeTargetTap(SDL_GetWindowID(w),.5f,1.f),"invalid atomic target rejected");
+messages.clear();buttonEdges.clear();
+Expect(hle::PushNativeTargetTap(0x7fffffff,.5f,.5f),"missing target window queued");Pump();
+Expect(messages.empty()&&buttonEdges.empty(),"missing target window never presses");
+SDL_SetEventFilter([](void*,SDL_Event* e)->bool{return e->type!=hle::NativeTargetTapType();},nullptr);
+Expect(!hle::PushNativeTargetTap(SDL_GetWindowID(w),.5f,.5f),"failed atomic push reported");Pump();
+Expect(messages.empty()&&buttonEdges.empty()&&!g_key_down[1].load(),"failed atomic push never leaves a button down");
+SDL_SetEventFilter(nullptr,nullptr);
+messages.clear();buttonEdges.clear();
+Expect(hle::PushNativeTargetTap(SDL_GetWindowID(w),.5f,.5f),"target queued before suspension");
+hle::CancelNativeTargetTap();Pump();SDL_Delay(45);Pump();
+Expect(messages.empty()&&buttonEdges.empty(),"suspension invalidates queued target epoch");
+Expect(hle::PushNativeTargetTap(SDL_GetWindowID(w),.5f,.5f),"target before down cancellation");Pump();
+hle::CancelNativeTargetTap();SDL_Delay(45);Pump();
+Expect(messages.size()==1&&buttonEdges.empty(),"cancelled motion never presses");
+messages.clear();
+Expect(hle::PushNativeTargetTap(SDL_GetWindowID(w),.5f,.5f),"target before held cancellation");Pump();SDL_Delay(45);Pump();
+Expect(g_key_down[1].load(),"cancellation test acquired owned button");
+hle::CancelNativeTargetTap();Pump();
+Expect(buttonEdges==std::vector<int>({1,0})&&!g_key_down[1].load(),"suspension releases owned input immediately");
+messages.clear();buttonEdges.clear();
+Expect(hle::PushNativeTargetTap(SDL_GetWindowID(w),.5f,.5f),"stalled target queued");Pump();SDL_Delay(125);Pump();
+Expect(messages.size()==1&&buttonEdges.empty(),"missed press interval never injects late click");
+// Cancellation can precede an envelope not yet consumed from SDL's queue.
+messages.clear();buttonEdges.clear();
+Expect(hle::PushNativeTargetTap(SDL_GetWindowID(w),.5f,.5f),"queued envelope before keyboard cancellation");
+SDL_Event cancelQueued{};cancelQueued.type=SDL_EVENT_KEY_DOWN;cancelQueued.key.key=SDLK_ESCAPE;Handle(cancelQueued);
+Pump();SDL_Delay(45);Pump();SDL_Delay(85);Pump();
+Expect(messages.empty()&&buttonEdges.empty(),"keyboard invalidates unconsumed target envelope");
+// A target lease may be revoked by a game update between motion and down.
+static bool leaseValid=true;
+hle::nativeTargetTapValidator.store(+[](SDL_WindowID,uint32_t token){return token==91&&leaseValid;});
+messages.clear();buttonEdges.clear();
+Expect(hle::PushNativeTargetTap(SDL_GetWindowID(w),.5f,.5f,91),"guarded target queued");Pump();leaseValid=false;SDL_Delay(45);Pump();
+Expect(messages.size()==1&&buttonEdges.empty(),"revoked lease never presses delayed target");
+messages.clear();buttonEdges.clear();leaseValid=true;
+Expect(hle::PushNativeTargetTap(SDL_GetWindowID(w),.5f,.5f,92),"unknown token queued");Pump();SDL_Delay(45);Pump();
+Expect(buttonEdges.empty(),"unknown token never presses delayed target");
+hle::nativeTargetTapValidator.store(nullptr);
+messages.clear();buttonEdges.clear();
+Expect(hle::PushNativeTargetTap(SDL_GetWindowID(w),.5f,.5f,91),"missing validator queued");Pump();SDL_Delay(45);Pump();
+Expect(buttonEdges.empty(),"missing validator rejects guarded target");
+// Independent expected source pixels across pillarbox, letterbox and scaled
+// windows. Use the actual production FitRect/FramePoint, not an identity shim.
+for(auto size: {std::pair{1200,600},std::pair{800,1000},std::pair{1600,1200}}){
+ SDL_SetWindowSize(w,size.first,size.second);Pump();messages.clear();buttonEdges.clear();
+ Expect(hle::PushNativeTargetTap(SDL_GetWindowID(w),.25f,.25f),"fitted target queued");Pump();SDL_Delay(45);Pump();SDL_Delay(85);Pump();
+ Expect(messages.size()==3&&messages[1].x==200&&messages[1].y==150,"source target survives fitted presentation exactly once");
+}
+SDL_SetWindowSize(w,800,600);Pump();
+for(auto key:{SDLK_ESCAPE,SDLK_RETURN,SDLK_F10}){
+ messages.clear();buttonEdges.clear();
+ Expect(hle::PushNativeTargetTap(SDL_GetWindowID(w),.5f,.5f),"keyboard cancellation queued");Pump();
+ SDL_Event e{};e.type=SDL_EVENT_KEY_DOWN;e.key.windowID=SDL_GetWindowID(w);e.key.key=key;Handle(e);
+ SDL_Delay(45);Pump();SDL_Delay(85);Pump();
+ Expect(messages.size()==1&&buttonEdges.empty(),"keyboard cancels delayed target before press");
+}
+messages.clear();buttonEdges.clear();
+Expect(hle::PushNativeTargetTap(SDL_GetWindowID(w),.5f,.5f),"keyboard held cancellation queued");Pump();SDL_Delay(45);Pump();
+SDL_Event escape{};escape.type=SDL_EVENT_KEY_DOWN;escape.key.key=SDLK_ESCAPE;Handle(escape);
+Expect(buttonEdges==std::vector<int>({1,0})&&!g_key_down[1].load(),"keyboard cancellation balances owned held button");
+#ifndef SDL_PLATFORM_IOS
+messages.clear();Recenter();
+Expect(hle::PushNativeTouchButton(SDL_GetWindowID(w),SDL_BUTTON_LEFT,true,true,111,222),"host native tap push");Pump();
+Expect(messages.size()==1&&messages[0].native&&messages[0].x==111&&messages[0].y==222,"host native tap owns position");
+Recenter();messages.clear();
+Expect(hle::PushNativeTouchButton(SDL_GetWindowID(w),SDL_BUTTON_LEFT,false,false,333,444),"host native release push");Pump();
+Expect(messages.size()==1&&!messages[0].native&&messages[0].x==333&&messages[0].y==444,"host native release owns position without command");
+SDL_Event physical{};physical.type=SDL_EVENT_MOUSE_BUTTON_DOWN;physical.button.windowID=SDL_GetWindowID(w);physical.button.which=55;physical.button.button=SDL_BUTTON_LEFT;physical.button.x=30;physical.button.y=40;
+messages.clear();Recenter();Handle(physical);
+Expect(messages.size()==1&&!messages[0].native&&messages[0].x==400&&messages[0].y==300,"host physical button preserves guest cursor");
+SDL_DestroyWindow(w);SDL_Quit();puts("PASS host native coordinates and physical cursor");return 0;
+#else
+Expect(SDL_AddTouch(1,SDL_TOUCH_DEVICE_DIRECT,"fixture") >= 0,"touch device");
+Expect(SDL_SetWindowRelativeMouseMode(w,true),"relative mode");Pump();messages.clear();deltas.clear();
+Tap(w,.25f,.2f);
+bool moved=false;for(auto m:messages)if(m.type==WM_MOUSEMOVE&&m.x==200&&m.y==120)moved=true;
+Expect(moved,"touch motion survives relative mode");
+Expect(std::none_of(messages.begin(),messages.end(),[](auto m){return m.native;}),"ordinary SDL finger synthesis stays unknown");
+Expect(messages.back().x==200&&messages.back().y==120,"touch button position");
+Expect(deltas.empty(),"touch emits no raw relative delta");
+Recenter();g_real_x=-1;g_real_y=-1;messages.clear();Tap(w,.25f,.2f);
+Expect(messages.back().x==200&&messages.back().y==120,"repeat tap after guest recenter");
+Expect(g_real_x==200&&g_real_y==120&&g_pointer_inside,"repeat tap sync target");
+Recenter();messages.clear();SDL_SendTouch(0,1,1,w,SDL_EVENT_FINGER_DOWN,.25f,.2f,1);Pump();
+SDL_SendTouchMotion(0,1,1,w,.75f,.8f,1);Pump();
+Expect(g_mouse_x==600&&g_mouse_y==480,"drag absolute position");
+SDL_SendTouch(0,1,1,w,SDL_EVENT_FINGER_UP,.75f,.8f,0);Pump();
+Expect(messages.back().x==600&&messages.back().y==480,"drag release position");
+Expect(deltas.empty(),"drag emits no raw relative delta");
+Expect(!messages.back().native,"ordinary SDL finger synthesis stays unknown");
+messages.clear();
+Expect(hle::PushNativeTouchButton(SDL_GetWindowID(w),SDL_BUTTON_LEFT,true,true,111,222),"explicit native completed tap push");Pump();
+Expect(messages.size()==1&&messages[0].native&&messages[0].x==111&&messages[0].y==222,"native completed tap reaches posted message");
+messages.clear();
+Expect(hle::PushNativeTouchButton(SDL_GetWindowID(w),SDL_BUTTON_LEFT,false,true,111,222),"explicit native release push");Pump();
+Expect(messages.size()==1&&!messages[0].native,"native release is not a command candidate");
+messages.clear();
+Expect(hle::PushNativeTouchButton(SDL_GetWindowID(w),SDL_BUTTON_LEFT,true,false,111,222),"explicit native drag push");Pump();
+Expect(messages.size()==1&&!messages[0].native,"native drag is not a command candidate");
+messages.clear();
+Expect(hle::PushNativeTouchButton(SDL_GetWindowID(w),SDL_BUTTON_RIGHT,true,true,111,222),"explicit native right push");Pump();
+Expect(messages.size()==1&&!messages[0].native,"explicit order is not reinterpreted");
+// Native camera motions intentionally carry raw displacement while ordinary
+// touch selection carries none. Exercise the production HLE, including guest
+// recentering between high-rate subpixel samples.
+messages.clear();deltas.clear();
+SDL_Event camera{};camera.type=SDL_EVENT_MOUSE_MOTION;
+camera.motion.windowID=SDL_GetWindowID(w);camera.motion.which=SDL_TOUCH_MOUSEID;
+camera.motion.state=SDL_BUTTON_MMASK;
+for(int i=1;i<=120;++i){
+ Recenter();camera.motion.x=200+i*.25f;camera.motion.y=200-i*.125f;
+ camera.motion.xrel=.25f;camera.motion.yrel=-.125f;Handle(camera);
+ Expect(g_mouse_x==int(camera.motion.x)&&g_mouse_y==int(camera.motion.y),
+        "native camera stays absolute after guest recenter");
+}
+int totalX=0,totalY=0;
+// Raw values use axis kind, not alternating positions: both axes emit only
+// when their independent fractional remainder reaches a whole pixel.
+// This trajectory uses positive X and negative Y, so signs identify axes.
+Expect(deltas.size()==45,"native camera preserves cumulative fractional raw displacement");
+for(int v:deltas){if(v>0)totalX+=v;else totalY+=v;}
+Expect(totalX==30&&totalY==-15,"native camera preserves cumulative fractional raw displacement");
+Expect(messages.size()==120&&messages.back().x==230&&messages.back().y==185,
+       "native camera preserves final absolute coordinate");
+Expect(std::none_of(messages.begin(),messages.end(),[](auto m){return m.native;}),
+       "native camera motion cannot become contextual tap");
+// Win32 WHEEL_DELTA is 120; both signed directions must reach DirectInput
+// and WM_MOUSEWHEEL without being reinterpreted as a contextual unit tap.
+messages.clear();wheelDeltas.clear();Recenter();
+SDL_Event zoom{};zoom.type=SDL_EVENT_MOUSE_WHEEL;zoom.wheel.windowID=SDL_GetWindowID(w);
+zoom.wheel.which=SDL_TOUCH_MOUSEID;zoom.wheel.direction=SDL_MOUSEWHEEL_NORMAL;
+for(float ticks:{2.f,-3.f,0.f}){zoom.wheel.y=ticks;Handle(zoom);}
+Expect(wheelDeltas==std::vector<int>({240,-360}),"pinch signed DirectInput wheel delta");
+Expect(messages.size()==2&&messages[0].type==WM_MOUSEWHEEL&&messages[1].type==WM_MOUSEWHEEL,
+       "pinch posts exactly two nonzero Win32 wheel messages");
+Expect(int16_t(messages[0].keys>>16)==240&&int16_t(messages[1].keys>>16)==-360,
+       "pinch signed Win32 WHEEL_DELTA");
+Expect(!messages[0].native&&!messages[1].native&&messages[0].x==400&&messages[0].y==300,
+       "pinch wheel preserves guest pointer without contextual command");
+messages.clear();wheelDeltas.clear();zoom.wheel.windowID=0;zoom.wheel.y=1;Handle(zoom);
+Expect(messages.empty()&&wheelDeltas.empty(),"missing wheel window produces no guest input");
+// Physical mouse retains relative movement and DirectInput deltas.
+Recenter();deltas.clear();SDL_SendMouseMotion(0,w,55,true,7,-3);Pump();
+Expect(g_mouse_x==407&&g_mouse_y==297,"physical relative mouse");
+Expect(deltas.size()==2&&deltas[0]==7&&deltas[1]==-3,"physical raw deltas");
+hle::SetMouseInvertY(true);
+Recenter();deltas.clear();SDL_SendMouseMotion(0,w,55,true,7,-3);Pump();
+Expect(g_mouse_x==407&&g_mouse_y==303,"inverted physical relative mouse");
+Expect(deltas==std::vector<int>({7,3}),"inverted physical raw deltas");
+messages.clear();deltas.clear();Tap(w,.25f,.2f);
+Expect(g_mouse_x==200&&g_mouse_y==120&&deltas.empty(),"inversion preserves absolute touch");
+Recenter();deltas.clear();camera.motion.x=210;camera.motion.y=190;
+camera.motion.xrel=2;camera.motion.yrel=-4;Handle(camera);
+Expect(g_mouse_x==210&&g_mouse_y==190&&deltas==std::vector<int>({2,-4}),"inversion preserves native camera delta");
+hle::SetMouseInvertY(false);
+Recenter();SDL_SendMouseMotion(0,w,55,true,7,-3);Pump();
+// Physical button coordinates must not replace the virtual/recentred cursor.
+SDL_Event physical{};physical.type=SDL_EVENT_MOUSE_BUTTON_DOWN;physical.button.windowID=SDL_GetWindowID(w);physical.button.which=55;physical.button.button=SDL_BUTTON_LEFT;physical.button.x=30;physical.button.y=40;
+Handle(physical);Expect(messages.back().x==407&&messages.back().y==297,"physical button preserves virtual cursor");
+// Native completed-tap metadata must not alter ordinary Win32 button semantics.
+// The Win32 contract treats only click count 2 as double-click (CS_DBLCLKS).
+window.class_style=CS_DBLCLKS;
+for (Uint8 clicks : {Uint8(0),Uint8(1)}) {
+ messages.clear();
+ SDL_Event edge{};edge.type=SDL_EVENT_MOUSE_BUTTON_DOWN;
+ edge.button.windowID=SDL_GetWindowID(w);edge.button.which=SDL_TOUCH_MOUSEID;
+ edge.button.button=SDL_BUTTON_LEFT;edge.button.clicks=clicks;
+ edge.button.x=120;edge.button.y=140;Handle(edge);
+ edge.type=SDL_EVENT_MOUSE_BUTTON_UP;Handle(edge);
+ Expect(messages.size()==2&&messages[0].type==0x201&&messages[1].type==0x202,
+        "native tap and drag preserve ordinary button edges");
+ Expect(messages[0].x==120&&messages[0].y==140&&messages[1].x==120&&messages[1].y==140,
+        "native tap and drag preserve button coordinates");
+}
+physical.button.clicks=2;messages.clear();Handle(physical);
+Expect(messages.size()==1&&messages[0].type==0x203,"physical double click preserved");
+SDL_SetWindowRelativeMouseMode(w,false);Pump();messages.clear();Tap(w,.5f,.5f);
+Expect(messages.back().x==400&&messages.back().y==300,"touch without relative mode");
+SDL_DestroyWindow(w);SDL_Quit();puts("PASS SDL touch chain / repeat / drag / physical mouse");
+#endif
+}

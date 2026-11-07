@@ -1,0 +1,195 @@
+--- a/src/runtime/dispatch.cpp
++++ b/src/runtime/dispatch.cpp
+@@ -330,21 +330,10 @@
+ }
+ }  // namespace
+ 
+-// Each host thread running guest code needs its own signal stack: SEH
+-// handlers for guest faults run lifted code on it, so it is large.
+-void InstallSignalStack() {
+-  constexpr size_t kSize = 16u << 20;
+-  void* p = mmap(nullptr, kSize, PROT_READ | PROT_WRITE,
+-                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+-  stack_t ss{};
+-  ss.ss_sp = p;
+-  ss.ss_size = kSize;
+-  sigaltstack(&ss, nullptr);
+-}
++int CurrentFaultDepth() noexcept { return t_fault_depth; }
+ 
+ namespace {
+ void InstallFaultHandler() {
+-  InstallSignalStack();
+   struct sigaction sa{};
+   sa.sa_sigaction = FaultHandler;
+   // SA_NODEFER: a fault inside a guest exception filter must be
+--- a/src/runtime/process.cpp
++++ b/src/runtime/process.cpp
+@@ -33,12 +33,12 @@
+ #include "runtime/runtime.h"
+ #include "runtime/sse.h"
+ #include "runtime/stall.h"
++#include "runtime/signal_stack.h"
+ #include "runtime/watchdog.h"
+ 
+ namespace recomp {
+ 
+ void InitDispatch();
+-void InstallSignalStack();
+ 
+ Process* g_proc = nullptr;
+ 
+@@ -219,7 +219,6 @@
+   GuestSyncFence();
+   t_current = t;
+   CheckHostFp();
+-  InstallSignalStack();
+   RegisterGuestHostThread("guest", t->tid);
+   uint32_t r;
+   try {
+@@ -241,6 +240,8 @@
+ };
+ static void* HostThreadBootstrapMain(void* arg) {
+   std::unique_ptr<HostThreadBootstrap> start(static_cast<HostThreadBootstrap*>(arg));
++  ScopedSignalStack signals(CurrentFaultDepth);
++  if (int error = signals.Install()) FatalF("cannot install worker signal stack: rc=%d", error);
+   const HostStackResult result = RunWithGuestHostStack(kHostStack, start->fn, start->arg);
+   if (result.error) FatalF("guest host-stack mapping failed: rc=%d (%s), stack=%zu",
+                            result.error, std::strerror(result.error), kHostStack);
+@@ -296,6 +297,10 @@
+ };
+ 
+ static void* GuestThreadMain(void* arg) {
++#if !defined(__APPLE__) || !TARGET_OS_IPHONE
++  ScopedSignalStack signals(CurrentFaultDepth);
++  if (int error = signals.Install()) FatalF("cannot install worker signal stack: rc=%d", error);
++#endif
+   std::unique_ptr<ThreadStart> s(static_cast<ThreadStart*>(arg));
+   RunGuestThread(s->t, s->entry, &s->param);
+   return nullptr;
+@@ -315,10 +320,13 @@
+ };
+ 
+ static void* ServiceThreadMain(void* arg) {
++#if !defined(__APPLE__) || !TARGET_OS_IPHONE
++  ScopedSignalStack signals(CurrentFaultDepth);
++  if (int error = signals.Install()) FatalF("cannot install service signal stack: rc=%d", error);
++#endif
+   std::unique_ptr<ServiceStart> s(static_cast<ServiceStart*>(arg));
+   t_current = s->t;
+   CheckHostFp();
+-  InstallSignalStack();
+   RegisterGuestHostThread("service", s->t->tid);
+   hle::t_hle_depth = 1;
+   s->fn();
+@@ -452,6 +460,8 @@
+   // so slot 0.
+   if (p.img.has_tls) Wr32(p.img.tls.index_va, 0);
+ 
++  ScopedSignalStack signals(CurrentFaultDepth);
++  if (int error = signals.Install()) FatalF("cannot install main signal stack: rc=%d", error);
+   InitDispatch();
+   InitKernel32State();
+ 
+--- /dev/null
++++ b/src/runtime/signal_stack.h
+@@ -0,0 +1,99 @@
++#pragma once
++// Own only our alternate signal-stack mapping. Restore the caller's setting
++// before releasing memory; never release a stack on which a handler may run.
++#include <cerrno>
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <signal.h>
++#include <sys/mman.h>
++
++namespace recomp {
++class ScopedSignalStack {
++ public:
++  static constexpr size_t kSize = 16u << 20;
++  struct Operations {
++    void* (*allocate)(size_t);
++    int (*release)(void*, size_t);
++    int (*alternate)(const stack_t*, stack_t*);
++  };
++  static Operations SystemOperations() {
++    return {
++      [](size_t n) { return mmap(nullptr, n, PROT_READ | PROT_WRITE,
++          MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); },
++      [](void* p, size_t n) { return munmap(p, n); },
++      [](const stack_t* s, stack_t* old) { return sigaltstack(s, old); }
++    };
++  }
++  explicit ScopedSignalStack(int (*depth)() = nullptr,
++                             Operations ops = SystemOperations()) noexcept
++      : depth_(depth), ops_(ops) {}
++  ScopedSignalStack(const ScopedSignalStack&) = delete;
++  ScopedSignalStack& operator=(const ScopedSignalStack&) = delete;
++  ~ScopedSignalStack() noexcept {
++    if (int error = Close())
++      std::fprintf(stderr, "signal stack cleanup failed: rc=%d; retaining owned mapping\n", error);
++  }
++  int Install() noexcept {
++    if (installed_) return 0;  // repeated installation of this owner is harmless
++    if (mapping_ != MAP_FAILED) return EBUSY;  // a failed release must be resolved first
++    stack_t old{};
++    if (ops_.alternate(nullptr, &old)) return Error();
++    if (old.ss_flags & SS_ONSTACK) return EBUSY;
++    void* mapping = ops_.allocate(kSize);
++    if (mapping == MAP_FAILED) return Error();
++    stack_t next{};
++    next.ss_sp = mapping;
++    next.ss_size = kSize;
++    if (ops_.alternate(&next, nullptr)) {
++      const int error = Error();
++      // Installation failed: the kernel still owns the old configuration.
++      // Retain the new address if even its release fails, for a Close retry.
++      if (ops_.release(mapping, kSize)) mapping_ = mapping;
++      return error;
++    }
++    previous_ = old;
++    mapping_ = mapping;
++    installed_ = true;
++    return 0;
++  }
++  int Close() noexcept {
++    if (mapping_ == MAP_FAILED) return 0;
++    if (installed_) {
++      stack_t current{};
++      if (ops_.alternate(nullptr, &current)) return Error();
++      volatile char local;
++      const uintptr_t sp = reinterpret_cast<uintptr_t>(&local);
++      const uintptr_t base = reinterpret_cast<uintptr_t>(mapping_);
++      if ((current.ss_flags & SS_ONSTACK) || sp - base < kSize ||
++          (depth_ && depth_() != 0)) return EBUSY;
++      // Do not clobber a subsequent independent install by the caller.
++      if (current.ss_sp != mapping_ || current.ss_flags & SS_DISABLE) return EBUSY;
++      stack_t restore = previous_;
++      // SS_ONSTACK is query-only, not an install flag. A previously disabled
++      // stack must not retain our mapping address after restoration.
++      restore.ss_flags = previous_.ss_flags & SS_DISABLE ? SS_DISABLE : 0;
++      if (restore.ss_flags & SS_DISABLE) {
++        restore.ss_sp = nullptr;
++        // Darwin validates ss_size even with SS_DISABLE (size 0 returns
++        // ENOMEM), despite its manual saying the size is ignored.
++        restore.ss_size = kSize;
++      }
++      if (ops_.alternate(&restore, nullptr)) return Error();
++      installed_ = false;
++    }
++    if (ops_.release(mapping_, kSize)) return Error();
++    mapping_ = MAP_FAILED;
++    return 0;
++  }
++ private:
++  static int Error() noexcept { return errno ? errno : EIO; }
++  int (*depth_)();
++  Operations ops_;
++  stack_t previous_{};
++  void* mapping_ = MAP_FAILED;
++  bool installed_ = false;
++};
++// Read only at the outer thread scope, after all Darwin signal frames return.
++int CurrentFaultDepth() noexcept;
++}  // namespace recomp

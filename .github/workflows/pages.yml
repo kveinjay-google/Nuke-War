@@ -3,12 +3,6 @@
 name: Website (GitHub Pages)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - ".website/**"
-      - "docs/**"
-      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions: {}
@@ -20,6 +14,7 @@ concurrency:
 jobs:
   build:
     name: Build and validate
+    if: github.repository == 'retronative/refrozen' || vars.ENABLE_UPSTREAM_PAGES == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read

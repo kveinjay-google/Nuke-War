@@ -58,3 +58,19 @@ These are not part of this repository; their licences apply to the copies you in
 |---|---|
 | **Vue**, **Vue Router**, **Vite**, **Tailwind CSS**, **markdown-it** | MIT |
 | Typefaces **Cinzel**, **Cormorant Garamond**, **Inter** (served as latin subsets, licence texts in `.website/public/fonts/`) | SIL Open Font License 1.1 |
+
+## iPhoneOS personal target
+
+The upstream macOS release inventory above is distinct from this personal iOS
+target. iOS **does** statically link FFmpeg 8.1.1: retained config.h has GPL=0,
+NONFREE=0 and VERSION3=0. LGPL source/relink and all other distribution obligations
+remain applicable; this inventory is not distribution clearance.
+
+`platform/ios/game/LauncherLegal/catalog.json` lists iOS runtime libraries and
+Mac-only build tools separately. Complete retained-source license originals,
+including SDL subcomponent and SPIRV-Cross notices, are bundled in the App's
+`LauncherLegal/` directory and displayed offline. `origins.json` records source
+paths and SHA256; `tests/test_ios_launcher_licenses.py` verifies them. No new
+third-party fonts are bundled; Apple system fonts and SF Symbols are used.
+Original proprietary game data, keys and owner-generated game code are separate
+from these open-source grants. The signed personal build is not a public release.

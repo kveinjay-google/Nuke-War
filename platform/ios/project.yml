@@ -1,0 +1,44 @@
+name: ReFrozenProbe
+options:
+  bundleIdPrefix: org.refrozen.local
+  deploymentTarget:
+    iOS: '16.0'
+settings:
+  base:
+    CLANG_CXX_LANGUAGE_STANDARD: c++20
+    OTHER_CPLUSPLUSFLAGS: ['-fnon-call-exceptions', '-fno-omit-frame-pointer', '-mno-omit-leaf-frame-pointer']
+    TARGETED_DEVICE_FAMILY: '2'
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    ENABLE_DEBUG_DYLIB: NO
+    HEADER_SEARCH_PATHS:
+      - $(SRCROOT)/../../tools/SDL/include
+      - $(SRCROOT)/../../tools/x86recomp/src
+    LIBRARY_SEARCH_PATHS:
+      - $(SRCROOT)/../../build/ios-sdl
+    OTHER_LDFLAGS: ['-lSDL3', '-framework', 'OpenGLES', '-framework', 'CoreMedia', '-framework', 'AVFoundation', '-framework', 'AudioToolbox', '-framework', 'CoreAudio', '-framework', 'CoreBluetooth', '-framework', 'CoreGraphics', '-framework', 'CoreHaptics', '-framework', 'CoreMotion', '-framework', 'CoreVideo', '-framework', 'GameController', '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'UIKit', '-framework', 'Foundation', '-framework', 'IOKit', '-framework', 'UniformTypeIdentifiers', '-liconv']
+targets:
+  ReFrozenProbe:
+    type: application
+    platform: iOS
+    sources:
+      - path: Probe.mm
+      - path: GuestReservation.cpp
+      - path: UContextProbe.cpp
+      - path: FaultProbe.cpp
+      - path: ../../tools/x86recomp/src/runtime/stack_ios.S
+      - path: ../../tools/x86recomp/src/runtime/guest_memory.cpp
+      - path: ../../tools/x86recomp/src/runtime/platform.cpp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.refrozen.local.kevin.ipadprobe
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UIFileSharingEnabled: YES
+        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: 'UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight'
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_CFBundleDisplayName: reFrozen Probe
+        INFOPLIST_KEY_UIRequiresFullScreen: YES
+        MARKETING_VERSION: '0.1.0'
+        CURRENT_PROJECT_VERSION: '1'

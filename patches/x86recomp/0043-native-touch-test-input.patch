@@ -1,0 +1,40 @@
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -1103,6 +1103,7 @@
+ //   <t> move <dx> <dy>    relative motion
+ //   <t> pointer <x> <y>   the host pointer is at client (x, y) (the
+ //                         game's cursor should follow it exactly)
++//   <t> native-tap <x> <y>  completed UIKit-style left tap (explicit provenance)
+ //   <t> click [left|right]
+ //   <t> dblclick [left|right]   two clicks 0.16 s apart, the second with
+ //                         SDL's click count 2
+@@ -1213,6 +1214,29 @@
+       q.push_back({t, e});
+     } else if (c == "move" && n == 4) {
+       q.push_back(motion(t, std::atof(a), std::atof(b)));
++    } else if (c == "native-tap" && n == 4) {
++      char *endX = nullptr, *endY = nullptr;
++      const float x = std::strtof(a, &endX), y = std::strtof(b, &endY);
++      const auto type = hle::NativeTouchButtonType();
++      if (!type || endX == a || *endX || endY == b || *endY ||
++          !std::isfinite(x) || !std::isfinite(y)) {
++        WarnF("TEST_INPUT: invalid native tap coordinates\n");
++        return;
++      }
++      SDL_Event e{};
++      e.type = type;
++      // A placeholder until InjectTestInput binds the current live window.
++      e.button.windowID = 1;
++      e.button.which = SDL_TOUCH_MOUSEID;
++      e.button.button = SDL_BUTTON_LEFT;
++      e.button.x = x;
++      e.button.y = y;
++      e.button.down = true;
++      e.button.clicks = 1;
++      q.push_back({t, e});
++      e.button.down = false;
++      e.button.clicks = 0;
++      q.push_back({t + 0.08, e});
+     } else if (c == "click" || c == "dblclick") {
+       bool right = n >= 3 && std::string(a) == "right";
+       SDL_Event e{};

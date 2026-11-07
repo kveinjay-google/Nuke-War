@@ -1,0 +1,65 @@
+#include <SDL3/SDL.h>
+#include "runtime/hle/input_state.h"
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include <vector>
+namespace recomp {
+std::atomic<uint8_t> g_key_down[256],g_key_toggled[256],g_key_pressed_since[256];
+@TABLE@
+@SCAN@
+}
+using namespace recomp;
+struct Msg {uint32_t hwnd,type,wp,lp,time;int x,y;};
+struct HotKey {uint32_t hwnd,vk,mods,id,tid;};
+std::vector<HotKey> g_hotkeys;
+std::recursive_mutex g_mu;
+int g_mouse_x=400,g_mouse_y=300;
+constexpr uint32_t WM_KEYDOWN=0x100,WM_KEYUP=0x101,WM_SYSKEYDOWN=0x104,WM_SYSKEYUP=0x105;
+std::vector<Msg> messages;
+struct RawKey {uint8_t code;int value;};
+std::vector<RawKey> raw;
+void recomp::EmitRawInput(RawInput::Kind kind,uint8_t code,int32_t value){if(kind==RawInput::Key)raw.push_back({code,value});}
+uint32_t HwndForSdl(SDL_WindowID id){return id?1:0;}
+uint32_t TickCount(){return 123;}
+void ToggleFullscreen(){std::abort();}
+void PostTo(uint32_t,const Msg& m){messages.push_back(m);}
+void Post(uint32_t h,uint32_t type,uint32_t wp,uint32_t lp){messages.push_back({h,type,wp,lp,123,400,300});}
+@MAPPING@
+@SETTER@
+void Handle(const SDL_Event& e){switch(e.type){
+@HANDLER@
+default:break;
+}}
+void check(bool ok,const char* name){if(!ok){std::fprintf(stderr,"FAIL %s\n",name);std::exit(1);}}
+void pump(){SDL_Event e;while(SDL_PollEvent(&e))Handle(e);}
+void key(SDL_Window* w,SDL_Scancode sc,bool down,bool repeat=false){
+ SDL_Event e{};e.type=down?SDL_EVENT_KEY_DOWN:SDL_EVENT_KEY_UP;
+ e.key.windowID=SDL_GetWindowID(w);e.key.which=5;e.key.scancode=sc;e.key.down=down;e.key.repeat=repeat;
+ check(SDL_PushEvent(&e),"SDL key push");pump();
+}
+int main(){
+ check(SDL_GetVersion()==SDL_VERSIONNUM(3,4,18),"pinned SDL keyboard version");
+ check(SDL_Init(SDL_INIT_VIDEO),"SDL keyboard init");
+ auto* w=SDL_CreateWindow("keyboard-chain",800,600,0);check(w,"SDL keyboard window");pump();
+ key(w,SDL_SCANCODE_RETURN,true);
+ check(messages.size()==1&&messages.back().type==0x100&&messages.back().wp==13&&messages.back().lp==0x001c0001,"Return opens original input key path");
+ check(raw.size()==1&&raw.back().code==0x1c&&raw.back().value==1,"Return DirectInput make code");
+ key(w,SDL_SCANCODE_RETURN,false);
+ check(messages.back().type==0x101&&messages.back().lp==0xc01c0001&&raw.back().value==0&&!g_key_down[13],"Return break releases keyboard");
+ key(w,SDL_SCANCODE_A,true);auto n=raw.size();key(w,SDL_SCANCODE_A,true,true);
+ check(messages.back().wp=='A'&&messages.back().lp==0x401e0001&&raw.size()==n,"repeat preserves WM flag without duplicate DirectInput");key(w,SDL_SCANCODE_A,false);
+ key(w,SDL_SCANCODE_LCTRL,true);
+ check(g_key_down[0x11]&&g_key_down[0xa2]&&raw.back().code==0x1d,"left Ctrl generic and sided state");
+ key(w,SDL_SCANCODE_1,true);
+ check(messages.back().wp=='1'&&raw.back().code==2&&g_key_down[0x11],"Ctrl one group binding chord");key(w,SDL_SCANCODE_1,false);key(w,SDL_SCANCODE_LCTRL,false);
+ check(!g_key_down[0x11]&&!g_key_down[0xa2],"Ctrl group chord releases");
+ key(w,SDL_SCANCODE_RCTRL,true);
+ check(messages.back().wp==0x11&&raw.back().code==0x9d&&(messages.back().lp&(1u<<24)),"right Ctrl extended DIK");key(w,SDL_SCANCODE_RCTRL,false);
+ key(w,SDL_SCANCODE_F1,true);check(messages.back().wp==0x70&&raw.back().code==0x3b,"F1 hero selection key");key(w,SDL_SCANCODE_F1,false);
+ key(w,SDL_SCANCODE_LSHIFT,true);check(g_key_down[0x10]&&g_key_down[0xa0],"Shift queue orders state");key(w,SDL_SCANCODE_LSHIFT,false);
+ key(w,SDL_SCANCODE_RIGHT,true);check(messages.back().wp==0x27&&raw.back().code==0xcd,"arrow camera extended DIK");key(w,SDL_SCANCODE_RIGHT,false);
+ key(w,SDL_SCANCODE_KP_ENTER,true);check(messages.back().wp==13&&raw.back().code==0x9c,"numpad Return extended code");key(w,SDL_SCANCODE_KP_ENTER,false);
+ for(auto& state:g_key_down)check(state==0,"all tested physical keys released");
+ SDL_DestroyWindow(w);SDL_Quit();std::puts("PASS production keyboard mapping / SDL queue / WM and DirectInput / Ctrl groups / hero / repeat / releases");
+}

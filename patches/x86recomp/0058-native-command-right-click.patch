@@ -1,0 +1,47 @@
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -1490,23 +1490,26 @@
+ }
+ 
+ namespace hle {
+-void ClickNativeCommand(Ctx& c,uint32_t hwnd,uint32_t proc,int x,int y) {
++void ClickNativeCommand(Ctx& c,uint32_t hwnd,uint32_t proc,int x,int y,int button) {
++  if(button!=1&&button!=3)return;
++  const uint8_t key=button==3?2:1;
++  const uint32_t downMessage=button==3?0x204:WM_LBUTTONDOWN;
+   {std::lock_guard<std::recursive_mutex> lock(g_mu);
+    Window* w=Win(hwnd);if(!w||w->destroyed||w->tid!=CurrentThread()->tid||w->wndproc!=proc)return;}
+   int width=0,height=0;ClientAreaSize(hwnd,&width,&height);
+-  if(x<0||y<0||x>=width||y>=height||x>32767||y>32767||g_key_down[1].load())return;
++  if(x<0||y<0||x>=width||y>=height||x>32767||y>32767||(g_key_down[1].load()||g_key_down[2].load()))return;
+   // The source is the original HUD, not a native world tap: no contextual
+   // right-click translation and no native-selection provenance is attached.
+-  struct Restore {Ctx& c;Ctx saved;int x,y;bool down;
+-    ~Restore(){c=saved;g_mouse_x=x;g_mouse_y=y;SetKey(1,down);}
+-  } restore{c,c,g_mouse_x,g_mouse_y,g_key_down[1].load()!=0};
++  struct Restore {Ctx& c;Ctx saved;int x,y;bool down;uint8_t key;
++    ~Restore(){c=saved;g_mouse_x=x;g_mouse_y=y;SetKey(key,down);}
++  } restore{c,c,g_mouse_x,g_mouse_y,g_key_down[key].load()!=0,key};
+   int ox=0,oy=0;WindowOrigin(hwnd,&ox,&oy);g_mouse_x=ox+x;g_mouse_y=oy+y;
+   const uint32_t lp=MkLparam(x,y);
+   CallGuest(c,proc,{hwnd,WM_MOUSEMOVE,MouseKeys(),lp});
+-  SetKey(1,true);
+-  CallGuest(c,proc,{hwnd,WM_LBUTTONDOWN,MouseKeys(),lp});
+-  SetKey(1,false);
+-  CallGuest(c,proc,{hwnd,WM_LBUTTONDOWN+1,MouseKeys(),lp});
++  SetKey(key,true);
++  CallGuest(c,proc,{hwnd,downMessage,MouseKeys(),lp});
++  SetKey(key,false);
++  CallGuest(c,proc,{hwnd,downMessage+1,MouseKeys(),lp});
+ }
+ 
+ namespace {
+--- a/src/runtime/hle/native_command_event.h
++++ b/src/runtime/hle/native_command_event.h
+@@ -13,5 +13,5 @@
+ }
+ // Window-owner only. Coordinates are guest client pixels, already validated by
+ // the caller. Updates GetCursorPos/GetKeyState consistently with the messages.
+-void ClickNativeCommand(Ctx&,uint32_t hwnd,uint32_t proc,int x,int y);
++void ClickNativeCommand(Ctx&,uint32_t hwnd,uint32_t proc,int x,int y,int button=1);
+ }

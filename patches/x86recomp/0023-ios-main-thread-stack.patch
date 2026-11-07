@@ -1,0 +1,131 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index a78d5e6..245cd9d 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -108,6 +108,10 @@ add_library(recomp_runtime SHARED
+   src/runtime/hle/shell_net.cpp
+   src/runtime/hle/com.cpp
+   src/runtime/hle/present.cpp)
++if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
++  enable_language(ASM)
++  target_sources(recomp_runtime PRIVATE src/runtime/stack_ios.S)
++endif()
+ target_link_libraries(recomp_runtime PUBLIC recomp_image recomp_x87
+                       SDL3::SDL3 Threads::Threads
+                       PRIVATE recomp_gfx)  # presentation (hle/present.cpp)
+diff --git a/src/runtime/platform.cpp b/src/runtime/platform.cpp
+index 455d45a..da44cd7 100644
+--- a/src/runtime/platform.cpp
++++ b/src/runtime/platform.cpp
+@@ -9,6 +9,12 @@
+ #endif
+ 
+ #include "runtime/platform.h"
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#if TARGET_OS_IPHONE && defined(__aarch64__)
++extern "C" void rf_ios_run_on_stack(void*, size_t, void (*)());
++#endif
++#endif
+ 
+ #include <errno.h>
+ #include <signal.h>
+@@ -27,9 +33,11 @@
+ 
+ namespace recomp::platform {
+ 
++#if !(defined(__APPLE__) && TARGET_OS_IPHONE && defined(__aarch64__))
+ namespace {
+ ucontext_t g_caller_ctx, g_stack_ctx;
+ }
++#endif
+ 
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+@@ -38,6 +46,9 @@ ucontext_t g_caller_ctx, g_stack_ctx;
+ // stack walk (backtrace(), which Metal calls when the game creates its
+ // device) ends there instead of reading past the end of the stack.
+ void RunOnStack(void* stack, size_t size, void (*fn)()) {
++#if defined(__APPLE__) && TARGET_OS_IPHONE && defined(__aarch64__)
++  rf_ios_run_on_stack(stack, size, fn);
++#else
+   constexpr size_t kEndFrame = 16;
+   memset(static_cast<char*>(stack) + size - kEndFrame, 0, kEndFrame);
+   getcontext(&g_stack_ctx);
+@@ -46,6 +57,7 @@ void RunOnStack(void* stack, size_t size, void (*fn)()) {
+   g_stack_ctx.uc_link = &g_caller_ctx;  // resume here on return
+   makecontext(&g_stack_ctx, fn, 0);
+   swapcontext(&g_caller_ctx, &g_stack_ctx);
++#endif
+ }
+ #pragma clang diagnostic pop
+ 
+diff --git a/src/runtime/stack_ios.S b/src/runtime/stack_ios.S
+new file mode 100644
+index 0000000..d17ca2d
+--- /dev/null
++++ b/src/runtime/stack_ios.S
+@@ -0,0 +1,63 @@
++// AAPCS64 nonvolatile state, one synchronous call on a caller-owned stack.
++// x19 retains the original frame for both normal return and DWARF unwind.
++// No JIT, executable mappings, extra threads, or UIKit thread migration.
++.text
++.p2align 2
++.globl _rf_ios_run_on_stack
++_rf_ios_run_on_stack:
++.cfi_startproc
++  sub sp, sp, #160
++.cfi_def_cfa_offset 160
++  stp x29, x30, [sp, #0]
++  stp x19, x20, [sp, #16]
++  stp x21, x22, [sp, #32]
++  stp x23, x24, [sp, #48]
++  stp x25, x26, [sp, #64]
++  stp x27, x28, [sp, #80]
++  stp d8, d9, [sp, #96]
++  stp d10, d11, [sp, #112]
++  stp d12, d13, [sp, #128]
++  stp d14, d15, [sp, #144]
++.cfi_offset x29, -160
++.cfi_offset x30, -152
++.cfi_offset x19, -144
++.cfi_offset x20, -136
++.cfi_offset x21, -128
++.cfi_offset x22, -120
++.cfi_offset x23, -112
++.cfi_offset x24, -104
++.cfi_offset x25, -96
++.cfi_offset x26, -88
++.cfi_offset x27, -80
++.cfi_offset x28, -72
++.cfi_offset d8, -64
++.cfi_offset d9, -56
++.cfi_offset d10, -48
++.cfi_offset d11, -40
++.cfi_offset d12, -32
++.cfi_offset d13, -24
++.cfi_offset d14, -16
++.cfi_offset d15, -8
++  mov x29, sp
++  mov x19, sp
++.cfi_def_cfa x19, 160
++  add x9, x0, x1
++  and x9, x9, #-16
++  mov sp, x9
++  blr x2
++  mov sp, x19
++.cfi_def_cfa sp, 160
++  ldp d14, d15, [sp, #144]
++  ldp d12, d13, [sp, #128]
++  ldp d10, d11, [sp, #112]
++  ldp d8, d9, [sp, #96]
++  ldp x27, x28, [sp, #80]
++  ldp x25, x26, [sp, #64]
++  ldp x23, x24, [sp, #48]
++  ldp x21, x22, [sp, #32]
++  ldp x19, x20, [sp, #16]
++  ldp x29, x30, [sp, #0]
++  add sp, sp, #160
++.cfi_def_cfa_offset 0
++  ret
++.cfi_endproc

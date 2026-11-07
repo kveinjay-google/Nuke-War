@@ -1,0 +1,115 @@
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -31,6 +31,7 @@
+ #include "runtime/hle/present.h"
+ #include "runtime/hle/user32_window.h"
+ #include "runtime/hle/touch_pointer.h"
++#include "runtime/hle/native_touch_event.h"
+ #include "runtime/hle/win32.h"
+ #include "runtime/log.h"
+ #include "runtime/stall.h"
+@@ -120,6 +121,7 @@
+ struct Msg {
+   uint32_t hwnd, msg, wparam, lparam, time;
+   int32_t ptx, pty;
++  bool native_completed_tap = false;  // native metadata, never written to guest MSG
+ };
+ 
+ struct Queue {
+@@ -227,14 +229,15 @@
+   g_queue_cv.notify_all();
+ }
+ 
+-void Post(uint32_t hwnd, uint32_t msg, uint32_t wp, uint32_t lp) {
++void Post(uint32_t hwnd, uint32_t msg, uint32_t wp, uint32_t lp,
++          bool native_completed_tap = false) {
+   uint32_t tid;
+   {
+     std::lock_guard<std::recursive_mutex> l(g_mu);
+     Window* w = Win(hwnd);
+     tid = w ? w->tid : CurrentThread()->tid;
+   }
+-  PostTo(tid, Msg{hwnd, msg, wp, lp, TickCount(), g_mouse_x, g_mouse_y});
++  PostTo(tid, Msg{hwnd, msg, wp, lp, TickCount(), g_mouse_x, g_mouse_y, native_completed_tap});
+ }
+ 
+ // Synchronous delivery to the guest WndProc (SendMessage semantics).
+@@ -511,7 +514,11 @@
+   UpdateFullscreenAll();
+ }
+ 
+-void HandleSdlEvent(const SDL_Event& e) {
++void HandleSdlEvent(const SDL_Event& input) {
++  SDL_Event decoded{};
++  bool native_completed_tap = false;
++  const SDL_Event& e = hle::DecodeNativeTouchButton(input, &decoded, &native_completed_tap)
++                           ? decoded : input;
+   switch (e.type) {
+     case SDL_EVENT_QUIT: {
+       std::lock_guard<std::recursive_mutex> l(g_mu);
+@@ -759,7 +766,8 @@
+         dbl = down && w && (w->class_style & CS_DBLCLKS) && e.button.clicks == 2;
+       }
+       uint32_t msg = !down ? base + 1 : dbl ? base + 2 : base;
+-      Post(h, msg, MouseKeys(), MkLparam(x, y));
++      Post(h, msg, MouseKeys(), MkLparam(x, y),
++           native_completed_tap && down && e.button.button == SDL_BUTTON_LEFT);
+       break;
+     }
+     case SDL_EVENT_MOUSE_WHEEL: {
+@@ -1327,7 +1335,8 @@
+   while (SDL_PollEvent(&e)) {
+     // Automated runs take input only from <ID>_TEST_INPUT: their windows
+     // are on someone's desktop and stray clicks must not drive them.
+-    if (Background() && (e.type == SDL_EVENT_MOUSE_MOTION ||
++    if (Background() && (e.type == hle::NativeTouchButtonType() ||
++                         e.type == SDL_EVENT_MOUSE_MOTION ||
+                          e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+                          e.type == SDL_EVENT_MOUSE_BUTTON_UP ||
+                          e.type == SDL_EVENT_MOUSE_WHEEL ||
+--- /dev/null
++++ b/src/runtime/hle/native_touch_event.h
+@@ -0,0 +1,43 @@
++#pragma once
++#include <SDL3/SDL.h>
++#include <cmath>
++
++namespace recomp::hle {
++// A dedicated registered type is the provenance marker. SDL's ordinary touch
++// synthesis and physical mice may have identical which/clicks/coordinates.
++// SDL_Event is copied by value by the event queue. Its mouse-button member
++// supplies the common header and payload; no pointers/allocations are carried.
++inline Uint32 NativeTouchButtonType() {
++  static const Uint32 type = SDL_RegisterEvents(1);
++  return type;
++}
++inline bool PushNativeTouchButton(SDL_WindowID window, Uint8 button, bool down,
++                                  bool completed_tap, float x, float y) {
++  const Uint32 type = NativeTouchButtonType();
++  if (!type || !window || button < SDL_BUTTON_LEFT || button > SDL_BUTTON_RIGHT ||
++      !std::isfinite(x) || !std::isfinite(y)) return false;
++  SDL_Event event{};
++  event.type = type;
++  event.button.windowID = window;
++  event.button.which = SDL_TOUCH_MOUSEID;
++  event.button.button = button;
++  event.button.down = down;
++  event.button.clicks = completed_tap ? 1 : 0;
++  event.button.x = x;
++  event.button.y = y;
++  return SDL_PushEvent(&event);
++}
++inline bool DecodeNativeTouchButton(const SDL_Event& input, SDL_Event* output,
++                                    bool* completed_tap) {
++  const Uint32 type = NativeTouchButtonType();
++  if (!type || input.type != type || !output || !completed_tap ||
++      !input.button.windowID || input.button.which != SDL_TOUCH_MOUSEID ||
++      input.button.button < SDL_BUTTON_LEFT || input.button.button > SDL_BUTTON_RIGHT ||
++      input.button.clicks > 1 || !std::isfinite(input.button.x) ||
++      !std::isfinite(input.button.y)) return false;
++  *output = input;
++  output->type = input.button.down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
++  *completed_tap = input.button.clicks == 1;
++  return true;
++}
++}  // namespace recomp::hle

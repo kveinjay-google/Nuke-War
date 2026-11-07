@@ -1,0 +1,147 @@
+--- a/src/runtime/hle/native_touch_event.h
++++ b/src/runtime/hle/native_touch_event.h
+@@ -1,6 +1,9 @@
+ #pragma once
+ #include <SDL3/SDL.h>
+ #include <cmath>
++#include <atomic>
++#include <cstring>
++#include <type_traits>
+ 
+ namespace recomp::hle {
+ // A dedicated registered type is the provenance marker. SDL's ordinary touch
+@@ -27,6 +30,37 @@
+   event.button.y = y;
+   return SDL_PushEvent(&event);
+ }
++// One queue entry owns a paced motion/down/up transaction, without timer threads
++// or a second fallible queue push for release. Coordinates are normalized GAME
++// source points. The consumer maps through FitRect to SDL window points once;
++// the normal ClientPoint handler then returns the original source position.
++inline Uint32 NativeTargetTapType() {
++  static const Uint32 type = SDL_RegisterEvents(1);
++  return type;
++}
++inline std::atomic<uint64_t> nativeTargetTapEpoch{0};
++inline void CancelNativeTargetTap(){nativeTargetTapEpoch.fetch_add(1);}
++// Custom value-only payload. Keep SDL's common header (including timestamp)
++// intact: SDL_PushEvent may fill a zero timestamp. No pointer is serialized.
++struct NativeTargetTapPayload {
++  Uint32 type=0,reserved=0;Uint64 timestamp=0;
++  SDL_WindowID window=0;uint32_t token=0;uint64_t epoch=0;
++  float x=0,y=0;
++};
++static_assert(std::is_trivially_copyable_v<NativeTargetTapPayload> && sizeof(NativeTargetTapPayload)<=sizeof(SDL_Event));
++inline NativeTargetTapPayload NativeTargetData(const SDL_Event& event){
++  NativeTargetTapPayload value{};std::memcpy(&value,&event,sizeof(value));return value;
++}
++using NativeTargetTapValidator=bool(*)(SDL_WindowID,uint32_t);
++inline std::atomic<NativeTargetTapValidator> nativeTargetTapValidator{nullptr};
++inline bool PushNativeTargetTap(SDL_WindowID window, float x, float y, uint32_t token=0) {
++  const Uint32 type = NativeTargetTapType();
++  if (!type || type == Uint32(-1) || !window || !std::isfinite(x) ||
++      !std::isfinite(y) || x < 0 || y < 0 || x >= 1 || y >= 1) return false;
++  const NativeTargetTapPayload payload{type,0,0,window,token,nativeTargetTapEpoch.load(),x,y};
++  SDL_Event event{};std::memcpy(&event,&payload,sizeof(payload));
++  return SDL_PushEvent(&event);
++}
+ inline bool DecodeNativeTouchButton(const SDL_Event& input, SDL_Event* output,
+                                     bool* completed_tap) {
+   const Uint32 type = NativeTouchButtonType();
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -526,7 +526,77 @@
+   UpdateFullscreenAll();
+ }
+ 
++// Only the SDL main-thread pump owns this bounded transaction. Cancellation is
++// an atomic epoch so UIKit suspension never needs a fallible release enqueue.
++struct NativeTargetTap {
++  SDL_WindowID window=0;float x=0,y=0;int width=0,height=0;
++  uint64_t began=0,epoch=0;bool pressed=false;uint32_t token=0;
++};
++NativeTargetTap nativeTargetTap;
++bool nativeTargetDispatch=false;
++void HandleSdlEvent(const SDL_Event& input);
++void PumpNativeTargetTap(){
++  if(!nativeTargetTap.window)return;
++  auto& tap=nativeTargetTap;
++  auto* window=SDL_GetWindowFromID(tap.window);
++  int width=0,height=0;
++  const auto now=SDL_GetTicks();
++  const auto validate=hle::nativeTargetTapValidator.load();
++  const bool invalidLease=!tap.pressed&&tap.token&&(!validate||!validate(tap.window,tap.token));
++  const bool cancelled=invalidLease||tap.epoch!=hle::nativeTargetTapEpoch.load()||!window||
++    !SDL_GetWindowSize(window,&width,&height)||width!=tap.width||height!=tap.height||
++    now<tap.began||now-tap.began>750;
++  const auto elapsed=now>=tap.began?now-tap.began:0;
++  if(!tap.pressed&&(cancelled||elapsed>=120||g_key_down[1].load()||g_key_down[2].load()||g_key_down[4].load())){
++    tap={};return;
++  }
++  if(!tap.pressed&&elapsed<40)return;
++  if(tap.pressed&&!cancelled&&elapsed<120)return;
++  SDL_Event button{};button.type=hle::NativeTouchButtonType();
++  button.button.windowID=tap.window;button.button.which=SDL_TOUCH_MOUSEID;
++  button.button.button=SDL_BUTTON_LEFT;button.button.down=!tap.pressed;
++  button.button.clicks=tap.pressed?0:1;button.button.x=tap.x;button.button.y=tap.y;
++  if(tap.pressed){
++    // Balance the owned raw/key state even if the SDL window disappeared.
++    if(!window){EmitRawInput(RawInput::MouseButton,0,0);SetKey(1,false);tap={};return;}
++    tap={};
++  }else tap.pressed=true;
++  nativeTargetDispatch=true;HandleSdlEvent(button);nativeTargetDispatch=false;
++}
+ void HandleSdlEvent(const SDL_Event& input) {
++  if(!nativeTargetDispatch&&
++     (input.type==hle::NativeTouchButtonType()||input.type==hle::NativeCancelType()||
++      input.type==SDL_EVENT_MOUSE_BUTTON_DOWN||input.type==SDL_EVENT_MOUSE_BUTTON_UP||
++      input.type==SDL_EVENT_KEY_DOWN||input.type==SDL_EVENT_KEY_UP||
++      input.type==SDL_EVENT_TEXT_INPUT||input.type==SDL_EVENT_TEXT_EDITING||
++      input.type==SDL_EVENT_WINDOW_FOCUS_LOST||input.type==SDL_EVENT_WINDOW_MINIMIZED)){
++    hle::CancelNativeTargetTap();PumpNativeTargetTap();
++  }
++  if(input.type==hle::NativeTargetTapType()){
++    // TFT polls held input during updates. A same-pump down/up pair disappears
++    // before that poll; synchronous HUD messages likewise cannot confirm world
++    // targets. Match the established native-tap motion/+40ms down/+120ms up.
++    const auto payload=hle::NativeTargetData(input);
++    const auto x=payload.x,y=payload.y;
++    const auto token=payload.token;
++    const auto id=payload.window;
++    auto* window=SDL_GetWindowFromID(id);
++    const auto hwnd=HwndForSdl(id);
++    int width=0,height=0;
++    if(payload.epoch!=hle::nativeTargetTapEpoch.load()||nativeTargetTap.window||!window||!hwnd||!std::isfinite(x)||!std::isfinite(y)||x<0||y<0||x>=1||y>=1||
++       g_key_down[1].load()||g_key_down[2].load()||g_key_down[4].load()||
++       !SDL_GetWindowSize(window,&width,&height)||width<=0||height<=0)return;
++    int cw=0,ch=0;
++    {std::lock_guard<std::recursive_mutex> lock(g_mu);auto* win=Win(hwnd);if(!win)return;GameClientSize(*win,&cw,&ch);}
++    if(cw<=0||ch<=0)return;
++    const auto frame=gfx::FitRect(cw,ch,width,height);
++    nativeTargetTap={id,frame.left+x*(frame.right-frame.left),frame.top+y*(frame.bottom-frame.top),width,height,SDL_GetTicks(),hle::nativeTargetTapEpoch.load(),false,token};
++    SDL_Event motion{};motion.type=SDL_EVENT_MOUSE_MOTION;
++    motion.motion.windowID=id;motion.motion.which=SDL_TOUCH_MOUSEID;
++    motion.motion.x=nativeTargetTap.x;motion.motion.y=nativeTargetTap.y;
++    HandleSdlEvent(motion);
++    return;
++  }
+   if(input.type==hle::NativeCommandType()){
+     if(uint32_t h=HwndForSdl(input.user.windowID))Post(h,hle::NativeCommandMessage,uint32_t(input.user.code),0);
+     return;
+@@ -1406,7 +1476,7 @@
+   while (SDL_PollEvent(&e)) {
+     // Automated runs take input only from <ID>_TEST_INPUT: their windows
+     // are on someone's desktop and stray clicks must not drive them.
+-    if (Background() && (e.type == hle::NativeCommandType() || e.type == hle::NativeCancelType() || e.type == hle::NativeTextByteType() ||
++    if (Background() && (e.type == hle::NativeTargetTapType() || e.type == hle::NativeCommandType() || e.type == hle::NativeCancelType() || e.type == hle::NativeTextByteType() ||
+                          e.type == hle::NativeTouchButtonType() ||
+                          e.type == SDL_EVENT_MOUSE_MOTION ||
+                          e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+@@ -1421,6 +1491,7 @@
+       continue;
+     HandleSdlEvent(e);
+   }
++  PumpNativeTargetTap();
+   InjectTestFocus();
+   InjectTestInput();
+   WatchdogHeartbeat();

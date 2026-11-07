@@ -1,0 +1,41 @@
+--- a/src/runtime/hle/opengl32.cpp
++++ b/src/runtime/hle/opengl32.cpp
+@@ -25,6 +25,7 @@
+ #include "runtime/hle/hle.h"
+ #include "runtime/hle/kernel32_state.h"
+ #include "runtime/hle/present.h"
++#include "runtime/hle/current_graphics.h"
+ #include "runtime/hle/user32_window.h"
+ #include "runtime/log.h"
+ 
+@@ -250,6 +251,7 @@
+     t_current_hglrc = t_current_dc = 0;
+   }
+   it->second->gl.reset();
++  if(it->second->dev)if(auto observer=nativeDeviceDestroyObserver.load())observer(*it->second->dev);
+   it->second->dev.reset();
+   g_contexts.erase(it);
+   return 1;
+@@ -740,5 +742,10 @@
+   return 0;
+ }
+ 
+-}  // namespace
++ }  // namespace
++bool VisitCurrentGLDevice(void(*visit)(gfx::Device&,int,int)) {
++  if (!visit || !t_current || !t_current->dev || !t_current->gl) return false;
++  visit(*t_current->dev,t_current->gl->Width(),t_current->gl->Height());
++  return true;
++}
+ }  // namespace recomp::hle
+--- /dev/null
++++ b/src/runtime/hle/current_graphics.h
+@@ -0,0 +1,8 @@
++#pragma once
++#include <atomic>
++namespace recomp::gfx {class Device;}
++namespace recomp::hle {
++// Synchronous visitor on the calling GL owner only. No context makes no call.
++bool VisitCurrentGLDevice(void(*)(gfx::Device&,int,int));
++inline std::atomic<void(*)(gfx::Device&)> nativeDeviceDestroyObserver{nullptr};
++}

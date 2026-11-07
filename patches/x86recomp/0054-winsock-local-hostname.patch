@@ -1,0 +1,26 @@
+diff --git a/src/runtime/hle/shell_net.cpp b/src/runtime/hle/shell_net.cpp
+--- a/src/runtime/hle/shell_net.cpp
++++ b/src/runtime/hle/shell_net.cpp
+@@ -719,15 +719,19 @@
+ HLE_NAMED("wsock32.dll", "#52", gethostbyname, 1) {
+   if (!LanReady()) return 0;
+   std::string name;
+-  for (uint32_t i = 0; i < 256; ++i) {
++  for (uint32_t i = 0; Arg(c, 0) && i < 256; ++i) {
+     uint64_t at = uint64_t(Arg(c, 0)) + i;
+     if (at > UINT32_MAX || !LanRange(uint32_t(at), 1, false)) { WsaFail(10014); return 0; }
+     char v = char(*static_cast<const uint8_t*>(GPtr(uint32_t(at)))); if (!v) break; name += v;
+   }
+   if (name.size() == 256) { WsaFail(10014); return 0; }
+-  if (name.empty()) { WsaFail(11001); return 0; }
+   std::vector<uint32_t> addresses;
+-  char local[256]{}; ::gethostname(local, sizeof(local) - 1);
++  char local[256]{};
++  if (::gethostname(local, sizeof(local) - 1) < 0 && name.empty()) {
++    WsaFail(WsaErrno(errno)); return 0;
++  }
++  // Winsock treats both NULL and an empty name as the local computer.
++  if (name.empty()) name = local;
+   if (name == local) {
+     // The local LAN address must not become a synthetic 127.0.0.1. iOS
+     // host names often have no DNS A record; enumerate active IPv4 NICs.

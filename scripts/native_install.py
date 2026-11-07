@@ -52,6 +52,7 @@ import xml.etree.ElementTree as ET
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import font_keydata  # noqa: E402
+from host_stormlib import stormlib_path  # noqa: E402
 
 
 def tool(kit, development):
@@ -63,7 +64,7 @@ PATCHER = tool(os.path.join(ROOT, "bin", "bnupdate_patch"), os.path.join(ROOT, "
 
 # ---- StormLib --------------------------------------------------------------
 
-storm = ctypes.CDLL(tool(os.path.join(ROOT, "lib", "libstorm.dylib"), "/opt/homebrew/opt/stormlib/lib/libstorm.dylib"))
+storm = ctypes.CDLL(stormlib_path(ROOT))
 HANDLE = ctypes.c_void_p
 DWORD = ctypes.c_uint32
 MPQ_OPEN_READ_ONLY = 0x100

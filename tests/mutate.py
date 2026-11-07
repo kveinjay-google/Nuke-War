@@ -55,7 +55,8 @@ def sync():
                            (os.path.join(ROOT, "scripts") + "/", "scripts/", ["__pycache__/"]),
                            (os.path.join(ROOT, "tests") + "/", "tests/", ["__pycache__/"]),
                            (os.path.join(ROOT, "src") + "/", "src/", []),
-                           (os.path.join(ROOT, "app") + "/", "app/", [])):
+                           (os.path.join(ROOT, "app") + "/", "app/", []),
+                           (os.path.join(ROOT, "platform") + "/", "platform/", [])):
         cmd = ["rsync", "-a", "--delete", "--checksum"] + [f"--exclude={e}" for e in excl]
         subprocess.run(cmd + [src, os.path.join(SCRATCH, dst)], check=True)
 

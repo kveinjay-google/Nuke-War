@@ -1,0 +1,212 @@
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -32,6 +32,7 @@
+ #include "runtime/hle/user32_window.h"
+ #include "runtime/hle/touch_pointer.h"
+ #include "runtime/hle/native_touch_event.h"
++#include "runtime/hle/native_message_exports.h"
+ #include "runtime/hle/win32.h"
+ #include "runtime/log.h"
+ #include "runtime/stall.h"
+@@ -122,10 +123,12 @@
+   uint32_t hwnd, msg, wparam, lparam, time;
+   int32_t ptx, pty;
+   bool native_completed_tap = false;  // native metadata, never written to guest MSG
++  uint64_t native_touch_token = 0;
+ };
+ 
+ struct Queue {
+   std::deque<Msg> msgs;
++  hle::NativeMessageExports exports;
+   bool quit = false;
+   uint32_t quit_code = 0;
+ };
+@@ -224,7 +227,11 @@
+ void PostTo(uint32_t tid, const Msg& m) {
+   {
+     std::lock_guard<std::recursive_mutex> l(g_mu);
+-    g_queues[tid].msgs.push_back(m);
++    Queue& queue = g_queues[tid];
++    Msg stored = m;
++    // Mint once at enqueue, so repeated peeks preserve the same identity.
++    stored.native_touch_token = stored.native_completed_tap ? queue.exports.mint() : 0;
++    queue.msgs.push_back(stored);
+   }
+   g_queue_cv.notify_all();
+ }
+@@ -241,7 +248,8 @@
+ }
+ 
+ // Synchronous delivery to the guest WndProc (SendMessage semantics).
+-uint32_t Send(uint32_t hwnd, uint32_t msg, uint32_t wp, uint32_t lp) {
++uint32_t Send(uint32_t hwnd, uint32_t msg, uint32_t wp, uint32_t lp,
++              uint64_t native_touch_token = 0) {
+   uint32_t proc;
+   {
+     std::lock_guard<std::recursive_mutex> l(g_mu);
+@@ -254,7 +262,7 @@
+     proc = w->wndproc;
+   }
+   Ctx& c = CurrentThread()->ctx;
+-  return CallGuest(c, proc, {hwnd, msg, wp, lp});
++  return CallGuestWithNativeTouch(c, proc, {hwnd, msg, wp, lp}, native_touch_token);
+ }
+ 
+ uint32_t MkLparam(int lo, int hi) {
+@@ -794,6 +802,11 @@
+   Wr32(va + 16, m.time);
+   Wr32(va + 20, uint32_t(m.ptx));
+   Wr32(va + 24, uint32_t(m.pty));
++  // Guest writes finish before locking. Faults must never unwind a held lock.
++  const hle::NativeMessageExports::Words words{
++      m.hwnd, m.msg, m.wparam, m.lparam, m.time, uint32_t(m.ptx), uint32_t(m.pty)};
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  g_queues[CurrentThread()->tid].exports.publish(va, words, m.native_touch_token);
+ }
+ 
+ bool Matches(const Msg& m, uint32_t hwnd, uint32_t lo, uint32_t hi) {
+@@ -2192,7 +2205,16 @@
+   if (msg == WM_TIMER && Rd32(m + 12))
+     return CallGuest(c, Rd32(m + 12), {hwnd, msg, Rd32(m + 8), Rd32(m + 16)});
+   if (!hwnd) return 0;
+-  return Send(hwnd, msg, Rd32(m + 8), Rd32(m + 12));
++  // Read the complete MSG before taking native bookkeeping locks. A copied
++  // buffer has no export; a changed snapshot retires the original identity.
++  const hle::NativeMessageExports::Words words{
++      hwnd, msg, Rd32(m + 8), Rd32(m + 12), Rd32(m + 16), Rd32(m + 20), Rd32(m + 24)};
++  uint64_t token;
++  {
++    std::lock_guard<std::recursive_mutex> l(g_mu);
++    token = g_queues[CurrentThread()->tid].exports.lookup(m, words);
++  }
++  return Send(hwnd, msg, words[2], words[3], msg == WM_LBUTTONDOWN ? token : 0);
+ }
+ 
+ // ---- hot keys ------------------------------------------------------------------------
+--- a/src/runtime/process.cpp
++++ b/src/runtime/process.cpp
+@@ -20,6 +20,7 @@
+ #include <mutex>
+ 
+ #include "runtime/hle/hle.h"
++#include "runtime/hle/native_touch_dispatch.h"
+ #include "runtime/hle/kernel32_state.h"
+ #include "runtime/lifted.h"
+ #include "runtime/log.h"
+@@ -124,7 +125,19 @@
+   for (size_t i = 0; i <= s.size(); i++) Wr16(va + 2 * uint32_t(i), uint8_t(s.c_str()[i]));
+ }
+ 
+-uint32_t CallGuest(Ctx& c, uint32_t va, std::initializer_list<uint32_t> args) {
++namespace hle {
++namespace { thread_local uint64_t current_native_touch_token = 0; }
++uint64_t CurrentNativeTouchToken() { return current_native_touch_token; }
++uint64_t ExchangeNativeTouchToken(uint64_t token) {
++  const uint64_t previous = current_native_touch_token;
++  current_native_touch_token = token;
++  return previous;
++}
++}  // namespace hle
++
++uint32_t CallGuestWithNativeTouch(Ctx& c, uint32_t va,
++                                 std::initializer_list<uint32_t> args, uint64_t token) {
++  hle::NativeTouchCallbackScope native_touch_scope(token);
+   uint32_t saved = c.esp;
+   // Guest code runs here: faults are guest access violations again.
+   struct DepthGuard {
+@@ -142,6 +155,10 @@
+   Dispatch(c, va, kReturnToHost);
+   c.esp = saved;  // stdcall callees popped their args, cdecl didn't
+   return c.eax;
++}
++
++uint32_t CallGuest(Ctx& c, uint32_t va, std::initializer_list<uint32_t> args) {
++  return CallGuestWithNativeTouch(c, va, args, 0);
+ }
+ 
+ Thread* CreateGuestThread(uint32_t stack_size) {
+--- a/src/runtime/runtime.h
++++ b/src/runtime/runtime.h
+@@ -164,6 +164,9 @@
+ // (WndProc, enumeration callbacks, thread start routines). Returns eax.
+ // Handles both conventions: the stack pointer is restored afterwards.
+ uint32_t CallGuest(Ctx& c, uint32_t va, std::initializer_list<uint32_t> args);
++// Only validated native message dispatch may pass a nonzero source token.
++uint32_t CallGuestWithNativeTouch(Ctx& c, uint32_t va,
++                                 std::initializer_list<uint32_t> args, uint64_t token);
+ 
+ // Evaluates a guest-memory expression in <ID>_FATAL_DUMP's syntax (numbers,
+ // "[<expr>]" for the dword there, "+", "-", "*<number>"; 32-bit, wrapping).
+--- /dev/null
++++ b/src/runtime/hle/native_message_exports.h
+@@ -0,0 +1,48 @@
++#pragma once
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <limits>
++
++namespace recomp::hle {
++// Owned by one guest message queue, synchronized by its owner. Metadata never
++// enters guest memory. Bounded eviction loses eligibility rather than guessing.
++// This checks the currently observed buffer snapshot, not every intervening
++// guest write: a write followed by restoration is not observable here. Consumers
++// must not treat it as a memory-write audit or authorization to issue commands.
++class NativeMessageExports {
++ public:
++  using Words = std::array<uint32_t, 7>;
++  static constexpr unsigned capacity = 32;
++  uint64_t mint() {
++    if (next_ == std::numeric_limits<uint64_t>::max()) return 0;
++    return ++next_;
++  }
++  void publish(uint32_t address, const Words& words, uint64_t token) {
++    if (!address) return;
++    for (auto& entry : entries_) {
++      if (entry.address == address) {
++        entry = token ? Entry{address, words, token} : Entry{};
++        return;
++      }
++    }
++    if (!token) return;
++    entries_[cursor_] = {address, words, token};
++    cursor_ = (cursor_ + 1) % capacity;
++  }
++  uint64_t lookup(uint32_t address, const Words& words) {
++    if (!address) return 0;
++    for (auto& entry : entries_) {
++      if (entry.address != address) continue;
++      if (entry.words != words) { entry = {}; return 0; }
++      return entry.token;
++    }
++    return 0;
++  }
++ private:
++  struct Entry { uint32_t address = 0; Words words{}; uint64_t token = 0; };
++  std::array<Entry, capacity> entries_{};
++  std::size_t cursor_ = 0;
++  uint64_t next_ = 0;
++};
++}  // namespace recomp::hle
+--- /dev/null
++++ b/src/runtime/hle/native_touch_dispatch.h
+@@ -0,0 +1,19 @@
++#pragma once
++#include <cstdint>
++namespace recomp::hle {
++// Only CallGuest owns this lexical scope. Every default callback enters with
++// zero, including synchronous reentry. C++ GuestResume unwinding retires it;
++// a continuation caught within the callback keeps it. No signal longjmp claim.
++// Defined once in the runtime, including when callers live in a different DSO.
++uint64_t CurrentNativeTouchToken();
++uint64_t ExchangeNativeTouchToken(uint64_t token);
++class NativeTouchCallbackScope {
++ public:
++  explicit NativeTouchCallbackScope(uint64_t token) : previous_(ExchangeNativeTouchToken(token)) {}
++  ~NativeTouchCallbackScope() { ExchangeNativeTouchToken(previous_); }
++  NativeTouchCallbackScope(const NativeTouchCallbackScope&) = delete;
++  NativeTouchCallbackScope& operator=(const NativeTouchCallbackScope&) = delete;
++ private:
++  uint64_t previous_;
++};
++}  // namespace recomp::hle

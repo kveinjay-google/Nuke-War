@@ -1,0 +1,62 @@
+{
+  "version": "23.1.4",
+  "commit": "7a941dfb2877a0b8cf30323fefa85ad019e0b0f5",
+  "files": [
+    {
+      "path": "llvm/lib/Demangle/DLangDemangle.cpp",
+      "sha": "86ed3879e351c37cb18ec1e30c45291595b22da8"
+    },
+    {
+      "path": "llvm/lib/Demangle/Demangle.cpp",
+      "sha": "f311caa46b0fb34204b739d0795a83f8d5a34d16"
+    },
+    {
+      "path": "llvm/lib/Demangle/ItaniumDemangle.cpp",
+      "sha": "8e476cdafdb711bdba8da3f5f57faa48eeb03021"
+    },
+    {
+      "path": "llvm/lib/Demangle/MicrosoftDemangle.cpp",
+      "sha": "1049226704f7535db2ebf8ab49d22e72a183c61f"
+    },
+    {
+      "path": "llvm/lib/Demangle/MicrosoftDemangleNodes.cpp",
+      "sha": "daca80b144de5f222cdab4085eae81003fca736d"
+    },
+    {
+      "path": "llvm/lib/Demangle/RustDemangle.cpp",
+      "sha": "05e052f82dbc6e77351c61b3640d9468a6c60192"
+    },
+    {
+      "path": "llvm/include/llvm/Demangle/Demangle.h",
+      "sha": "322340c9c07f9e7e11937e7c1098c06dc4d5621a"
+    },
+    {
+      "path": "llvm/include/llvm/Demangle/DemangleConfig.h",
+      "sha": "9cd85efbbd23236f02598029025ad3ace19f9778"
+    },
+    {
+      "path": "llvm/include/llvm/Demangle/ItaniumDemangle.h",
+      "sha": "04338e1d7cb5166b7569416793c6ec05ec8daa0f"
+    },
+    {
+      "path": "llvm/include/llvm/Demangle/ItaniumNodes.def",
+      "sha": "3a28b1f175924722db293e94a3ddf8094056047c"
+    },
+    {
+      "path": "llvm/include/llvm/Demangle/MicrosoftDemangle.h",
+      "sha": "a2af87537aa5806d2bffc3c4e6e9147845d9ab28"
+    },
+    {
+      "path": "llvm/include/llvm/Demangle/MicrosoftDemangleNodes.h",
+      "sha": "9a3ebf6a00e5960d5ae5dfbc82778fb299fbd63e"
+    },
+    {
+      "path": "llvm/include/llvm/Demangle/StringViewExtras.h",
+      "sha": "93940a545e1fff5318381aa0777bb44be52fae24"
+    },
+    {
+      "path": "llvm/include/llvm/Demangle/Utility.h",
+      "sha": "56c052e6a2cf8ea57e18d472a0c7abeff2512023"
+    }
+  ]
+}

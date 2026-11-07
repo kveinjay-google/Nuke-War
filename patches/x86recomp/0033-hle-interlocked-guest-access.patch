@@ -1,0 +1,111 @@
+--- a/src/runtime/hle/hle.h
++++ b/src/runtime/hle/hle.h
+@@ -95,6 +95,14 @@
+ // inaccessible.
+ bool EnsureReadable(Ctx& c, uint32_t va, uint32_t len);
+ 
++// Synchronous preflight for the four 32-bit Interlocked imports. A guest RMW
++// requires both read and write permission, even a failed compare. Dispatches
++// write AVs through guest SEH and rechecks after repair; never returns a fake
++// successful API result. Does not enable arbitrary host faults inside HLE.
++// Unaligned atomic semantics and concurrent protection/decommit races remain
++// outside this preflight's guarantee.
++void EnsureInterlockedAccess(Ctx& c, uint32_t va);
++
+ }  // namespace recomp::hle
+ 
+ #define RECOMP_HLE_CAT2(a, b) a##b
+--- a/src/runtime/hle/hle.cpp
++++ b/src/runtime/hle/hle.cpp
+@@ -12,12 +12,49 @@
+ 
+ #include "runtime/hle/win32.h"
+ #include "runtime/log.h"
++#include "runtime/lazy_mem.h"
+ #include "runtime/stall.h"
+ #include "runtime/watchdog.h"
+ 
+ namespace recomp::hle {
+ 
+ thread_local int t_hle_depth = 0;
++
++// Existing SEH dispatcher; CallGuest makes only the generated filters eligible
++// for signal-driven guest faults, preserving the global HLE-depth guard.
++bool RaiseAccessViolation(Ctx& c, bool write, uint32_t addr);
++
++void EnsureInterlockedAccess(Ctx& c, uint32_t va) {
++  GuestMemory& mem = g_proc->mem;
++  constexpr uint64_t bytes = sizeof(uint32_t);
++  const uint64_t end = uint64_t(va) + bytes;
++  if (end > GuestMemory::kSize)
++    FatalF("Interlocked operand %08X wraps the guest address space", va);
++  const uint32_t last = uint32_t(end - 1) & ~0xFFFu;
++  auto accessible = [&](uint32_t page) {
++    return mem.IsCommitted(page) &&
++      (uint8_t(mem.QueryProt(page)) & uint8_t(Prot::RW)) == uint8_t(Prot::RW);
++  };
++  for (uint32_t page = va & ~0xFFFu;; page += GuestMemory::kPageSize) {
++    if (!accessible(page)) {
++      const uint32_t address = std::max(page, va);
++      if (!RaiseAccessViolation(c, true, address) || !accessible(page))
++        FatalF("Interlocked write access violation at %08X was not repaired", address);
++    }
++    if (page == last) break;
++  }
++  // A filter repairing a later page may have revoked an earlier one. Validate
++  // the entire range again before any update; no retry loop on an unhelpful
++  // continuing handler. This is not synchronization with concurrent VM changes.
++  for (uint32_t page = va & ~0xFFFu;; page += GuestMemory::kPageSize) {
++    if (!accessible(page))
++      FatalF("Interlocked operand %08X lost access during guest repair", va);
++    if (page == last) break;
++  }
++  // A committed lazy page can still be host-inaccessible. Settle it outside
++  // the atomic operation; lazy::Touch releases its registry lock on return.
++  lazy::Touch(va, uint32_t(bytes));
++}
+ 
+ namespace {
+ 
+--- a/src/runtime/hle/kernel32.cpp
++++ b/src/runtime/hle/kernel32.cpp
+@@ -936,25 +936,33 @@
+ 
+ HLE("kernel32.dll", InterlockedIncrement, 1) {
+   GuestSyncPoint sync;
+-  return __atomic_add_fetch(reinterpret_cast<uint32_t*>(GPtr(Arg(c, 0))), 1,
++  const uint32_t destination = Arg(c, 0);
++  hle::EnsureInterlockedAccess(c, destination);
++  return __atomic_add_fetch(reinterpret_cast<uint32_t*>(GPtr(destination)), 1,
+                             __ATOMIC_SEQ_CST);
+ }
+ HLE("kernel32.dll", InterlockedDecrement, 1) {
+   GuestSyncPoint sync;
+-  return __atomic_sub_fetch(reinterpret_cast<uint32_t*>(GPtr(Arg(c, 0))), 1,
++  const uint32_t destination = Arg(c, 0);
++  hle::EnsureInterlockedAccess(c, destination);
++  return __atomic_sub_fetch(reinterpret_cast<uint32_t*>(GPtr(destination)), 1,
+                             __ATOMIC_SEQ_CST);
+ }
+ HLE("kernel32.dll", InterlockedExchange, 2) {
+   GuestSyncPoint sync;
+-  return __atomic_exchange_n(reinterpret_cast<uint32_t*>(GPtr(Arg(c, 0))),
+-                             Arg(c, 1), __ATOMIC_SEQ_CST);
++  const uint32_t destination = Arg(c, 0), value = Arg(c, 1);
++  hle::EnsureInterlockedAccess(c, destination);
++  return __atomic_exchange_n(reinterpret_cast<uint32_t*>(GPtr(destination)),
++                             value, __ATOMIC_SEQ_CST);
+ }
+ // (Destination, Exchange, Comparand): returns the initial value.
+ HLE("kernel32.dll", InterlockedCompareExchange, 3) {
+   GuestSyncPoint sync;
++  const uint32_t destination = Arg(c, 0), value = Arg(c, 1);
+   uint32_t expected = Arg(c, 2);
+-  __atomic_compare_exchange_n(reinterpret_cast<uint32_t*>(GPtr(Arg(c, 0))), &expected,
+-                              Arg(c, 1), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
++  hle::EnsureInterlockedAccess(c, destination);
++  __atomic_compare_exchange_n(reinterpret_cast<uint32_t*>(GPtr(destination)), &expected,
++                              value, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+   return expected;
+ }
+ 

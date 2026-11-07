@@ -1,0 +1,40 @@
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -720,7 +720,24 @@
+       bool down = e.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+       int ox, oy;
+       WindowOrigin(h, &ox, &oy);
+-      int x = g_mouse_x - ox, y = g_mouse_y - oy;  // where motion left it
++#ifdef SDL_PLATFORM_IOS
++      if (e.button.which == SDL_TOUCH_MOUSEID) {
++        // A repeated tap may produce no motion event, and the guest may
++        // have re-centred since the last one. The button owns its position.
++        int px, py;
++        ClientPoint(h, e.button.x, e.button.y, &px, &py);
++        g_real_x = px;
++        g_real_y = py;
++        g_pointer_inside = true;
++        AttachClip();
++        const bool clipped = g_clip.on && g_clip.hwnd == h;
++        const auto point = hle::TouchScreenPoint(px, py, ox, oy, clipped,
++                                               g_clip.l, g_clip.t, g_clip.r, g_clip.b);
++        g_mouse_x = point.x;
++        g_mouse_y = point.y;
++      }
++#endif
++      int x = g_mouse_x - ox, y = g_mouse_y - oy;  // latest event position
+       if (e.button.button >= SDL_BUTTON_LEFT && e.button.button <= SDL_BUTTON_X2) {
+         // SDL: left, middle, right, X1, X2; DirectInput: left, right, middle.
+         static const uint8_t kDiButton[] = {0, 2, 1, 3, 4};
+@@ -978,6 +995,11 @@
+   // Leave SIGINT/SIGTERM alone: SDL would turn them into quit events the
+   // game may ignore, making the process hard to stop.
+   SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
++#ifdef SDL_PLATFORM_IOS
++  // SDL synthesizes touch as absolute mouse motion, even while ClipCursor
++  // enables relative mode. Keep those events; SDL zeros their raw deltas.
++  SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_WARP_MOTION, "1");
++#endif
+   // Fullscreen is borderless on the current Space (no macOS fullscreen
+   // Space and its animation): the window covers the screen in place.
+   SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");

@@ -1,0 +1,3 @@
+# Offline launcher notices
+
+Exact license texts copied from retained dependency sources, not fetched from the network. `origins.json` records source paths and SHA-256. `catalog.json` separates iOS runtime components from Mac build tools. Review/update with dependency changes. UIKit, Foundation, GameController, UniformTypeIdentifiers, Metal, system zlib and system fonts/SF Symbols are supplied by Apple; no downloaded fonts are bundled. Launcher paintings are original AI-generated assets; see LauncherArt/README.md. Proprietary Warcraft data is user supplied and is not relicensed by these notices. This inventory is not public-distribution approval; the personal App also contains owner-generated game code.

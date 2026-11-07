@@ -1,0 +1,65 @@
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -32,6 +32,7 @@
+ #include "runtime/hle/user32_window.h"
+ #include "runtime/hle/touch_pointer.h"
+ #include "runtime/hle/native_touch_event.h"
++#include "runtime/hle/native_text_event.h"
+ #include "runtime/hle/native_message_exports.h"
+ #include "runtime/hle/win32.h"
+ #include "runtime/log.h"
+@@ -523,6 +524,12 @@
+ }
+ 
+ void HandleSdlEvent(const SDL_Event& input) {
++  SDL_WindowID text_window = 0;
++  unsigned text_byte = 0;
++  if (hle::DecodeNativeTextByte(input, &text_window, &text_byte)) {
++    if (uint32_t h = HwndForSdl(text_window)) Post(h, WM_CHAR, text_byte, 1);
++    return;
++  }
+   SDL_Event decoded{};
+   bool native_completed_tap = false;
+   const bool native_button = hle::DecodeNativeTouchButton(input, &decoded, &native_completed_tap);
+@@ -1387,7 +1394,8 @@
+   while (SDL_PollEvent(&e)) {
+     // Automated runs take input only from <ID>_TEST_INPUT: their windows
+     // are on someone's desktop and stray clicks must not drive them.
+-    if (Background() && (e.type == hle::NativeTouchButtonType() ||
++    if (Background() && (e.type == hle::NativeTextByteType() ||
++                         e.type == hle::NativeTouchButtonType() ||
+                          e.type == SDL_EVENT_MOUSE_MOTION ||
+                          e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+                          e.type == SDL_EVENT_MOUSE_BUTTON_UP ||
+diff --git a/src/runtime/hle/native_text_event.h b/src/runtime/hle/native_text_event.h
+new file mode 100644
+--- /dev/null
++++ b/src/runtime/hle/native_text_event.h
+@@ -0,0 +1,27 @@
++#pragma once
++#include <SDL3/SDL.h>
++namespace recomp::hle {
++// Committed native text carries ANSI bytes, never key presses/accelerators.
++// The queue owns a value-only payload: no borrowed NSString/UTF-8 buffer.
++inline Uint32 NativeTextByteType() {
++  static const Uint32 type = SDL_RegisterEvents(1);
++  return type;
++}
++inline bool PushNativeTextByte(SDL_WindowID window, unsigned byte) {
++  const Uint32 type = NativeTextByteType();
++  if (!type || !window || byte == 0 || byte > 255) return false;
++  SDL_Event event{};
++  event.type = type;
++  event.user.windowID = window;
++  event.user.code = static_cast<Sint32>(byte);
++  return SDL_PushEvent(&event);
++}
++inline bool DecodeNativeTextByte(const SDL_Event& event, SDL_WindowID* window,
++                                 unsigned* byte) {
++  if (event.type != NativeTextByteType() || !event.user.windowID ||
++      event.user.code <= 0 || event.user.code > 255 || !window || !byte) return false;
++  *window = event.user.windowID;
++  *byte = static_cast<unsigned>(event.user.code);
++  return true;
++}
++}  // namespace recomp::hle

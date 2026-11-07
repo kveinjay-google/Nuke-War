@@ -58,3 +58,18 @@ WORKLOG.local.md
 .env
 .env.*
 !.env.example
+
+# iOS signing, device reports, packages and provisioning stay local
+*.ipa
+*.xcarchive/
+*.mobileprovision
+*.p12
+*.cer
+/platform/ios/generated/
+/platform/ios/*.xcodeproj/
+
+# Private signing keys and credentials stay outside public source.
+*.p8
+*.pem
+*.key
+*.provisionprofile

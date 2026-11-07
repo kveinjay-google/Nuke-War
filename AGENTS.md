@@ -152,3 +152,10 @@ scripts/wine_loadtest.sh game/wine-oracle 'Maps\Download\<map>.w3x' 60 game/load
   `tools/` or build output.
 - Commit locally only. Never push, amend or rewrite history without approval.
 - Record debugging attempts and findings in `WORKLOG.local.md` (untracked, git-ignored).
+
+## UI spacing preference (explicit user correction, 2026-11-04)
+
+- Keep controls clear of game information and screen edges, with visible breathing room.
+- Settings/collapse controls must remain below the upkeep strip even when restoring old saved positions; retain free dragging elsewhere.
+- Controls & Visibility contains settings controls; detailed instructions belong in Controls Help.
+- Camera-follow intent saves automatically and survives restarts/maps. Empty selection waits for a valid target; manual panning temporarily suspends execution without switching off intent.

@@ -1,0 +1,238 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -152,7 +152,8 @@
+     message(FATAL_ERROR "RECOMP_FAULTABLE_MEMORY currently requires Apple arm64")
+   endif()
+   enable_language(ASM)
+-  target_sources(recomp_runtime PRIVATE src/runtime/faultable_copy_arm64.S)
++  target_sources(recomp_runtime PRIVATE src/runtime/faultable_copy_arm64.S
++    src/runtime/atomic_arm64.S)
+   target_compile_definitions(recomp_runtime PUBLIC RECOMP_FAULTABLE_MEMORY=1)
+ endif()
+ target_link_libraries(recomp_runtime PUBLIC recomp_image recomp_x87
+--- a/src/runtime/lifted.h
++++ b/src/runtime/lifted.h
+@@ -8,6 +8,7 @@
+ #include <cstring>
+ 
+ #include "runtime/ctx.h"
++#include "runtime/faultable_atomic.h"
+ #include "runtime/sse.h"
+ #include "runtime/simd64.h"
+ #include "runtime/x87.h"
+@@ -412,8 +413,7 @@
+ // `expected` exactly when `desired` was stored (lock cmpxchg, cmpxchg8b).
+ template <typename T>
+ [[gnu::always_inline]] inline T CasSeen(T* p, T expected, T desired) {
+-  __atomic_compare_exchange_n(p, &expected, desired, false, __ATOMIC_SEQ_CST,
+-                              __ATOMIC_SEQ_CST);
++  AtomicCompareExchange(p, expected, desired);
+   return expected;
+ }
+ 
+--- a/src/runtime/platform.cpp
++++ b/src/runtime/platform.cpp
+@@ -61,6 +61,10 @@
+ }
+ #pragma clang diagnostic pop
+ 
++#if defined(RECOMP_FAULTABLE_MEMORY) && defined(__APPLE__) && defined(__aarch64__)
++extern "C" const char rf_atomic_rmw_begin[], rf_atomic_rmw_end[];
++#endif
++
+ FaultContext ReadFaultContext(const void* uc) {
+   FaultContext f;
+   const auto* u = static_cast<const ucontext_t*>(uc);
+@@ -78,6 +82,11 @@
+   f.write = (es.__esr >> 6) & 1;
+   f.pc = uintptr_t(ss.__pc);
+   f.caller = uintptr_t(ss.__lr);
++#if defined(RECOMP_FAULTABLE_MEMORY)
++  // A guest RMW is a write even when its host exclusive load faults first.
++  if (f.pc >= reinterpret_cast<uintptr_t>(rf_atomic_rmw_begin) &&
++      f.pc < reinterpret_cast<uintptr_t>(rf_atomic_rmw_end)) f.write = true;
++#endif
+ #elif defined(__APPLE__) && defined(__x86_64__)
+   const auto& es = u->uc_mcontext->__es;
+   const auto& ss = u->uc_mcontext->__ss;
+--- a/tools/lifter/emit.cpp
++++ b/tools/lifter/emit.cpp
+@@ -663,10 +663,10 @@
+   }
+   L(Fmt("%s* p = ::recomp::lift::AtomicPtr<%s>(B, m0);", t, t));
+   L(Fmt("const uint32_t b = %s;", src.c_str()));
+-  L(Fmt("%s a = __atomic_load_n(p, __ATOMIC_SEQ_CST);", t));
++  L(Fmt("%s a = ::recomp::lift::AtomicLoad(p);", t));
+   L(Fmt("%s r; ::recomp::Flags G;", t));
+-  L(Fmt("do { G = F; r = %s(%s); } while (!__atomic_compare_exchange_n("
+-        "p, &a, r, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));",
++  L(Fmt("do { G = F; r = %s(%s); } while (!::recomp::lift::AtomicCompareExchange("
++        "p, a, r));",
+         t, calc.c_str()));
+   L("F = G;");
+   if (d_.mnemonic == ZYDIS_MNEMONIC_XADD) L(Write(1, "a"));
+@@ -2027,7 +2027,7 @@
+       if (IsMem(0) || IsMem(1)) {
+         int mi = IsMem(0) ? 0 : 1, ri = 1 - mi;
+         const char* t = MemType(Bytes(mi));
+-        L(Fmt("const uint32_t v = __atomic_exchange_n(::recomp::lift::AtomicPtr<%s>(B, m%d), %s(%s), __ATOMIC_SEQ_CST);",
++        L(Fmt("const uint32_t v = ::recomp::lift::AtomicExchange(::recomp::lift::AtomicPtr<%s>(B, m%d), %s(%s));",
+               t, mi, t, Read(ri).c_str()));
+         L(Write(ri, "v"));
+       } else {
+--- /dev/null
++++ b/src/runtime/faultable_atomic.h
+@@ -0,0 +1,62 @@
++#pragma once
++#include <cstdint>
++
++namespace recomp::lift {
++#if defined(RECOMP_FAULTABLE_MEMORY)
++// Opaque potentially-throwing assembly calls preserve EH edges under LTO.
++// Load is the initial read of a guest RMW, not an ordinary guest read.
++extern "C" uint32_t rf_atomic_rmw_load32(const uint32_t*);
++extern "C" uint64_t rf_atomic_rmw_load64(const uint64_t*);
++extern "C" uint32_t rf_atomic_exchange32(uint32_t*, uint32_t);
++extern "C" uint64_t rf_atomic_exchange64(uint64_t*, uint64_t);
++extern "C" uint32_t rf_atomic_cas32(uint32_t*, uint32_t, uint32_t);
++extern "C" uint64_t rf_atomic_cas64(uint64_t*, uint64_t, uint64_t);
++#endif
++
++template<class T> inline bool AtomicBoundaryAligned(const T* pointer) {
++  return reinterpret_cast<uintptr_t>(pointer) % sizeof(T) == 0;
++}
++
++template<class T> inline T AtomicLoad(const T* pointer) {
++#if defined(RECOMP_FAULTABLE_MEMORY)
++  if (AtomicBoundaryAligned(pointer)) {
++    if constexpr (sizeof(T) == 4) return rf_atomic_rmw_load32(reinterpret_cast<const uint32_t*>(pointer));
++    if constexpr (sizeof(T) == 8) return rf_atomic_rmw_load64(reinterpret_cast<const uint64_t*>(pointer));
++  }
++#endif
++  // Preserve the existing builtin path for unaligned/other-width operands.
++  // Its EH/alignment behavior remains explicitly unaccepted.
++  return __atomic_load_n(pointer, __ATOMIC_SEQ_CST);
++}
++
++template<class T> inline T AtomicExchange(T* pointer, T desired) {
++#if defined(RECOMP_FAULTABLE_MEMORY)
++  if (AtomicBoundaryAligned(pointer)) {
++    if constexpr (sizeof(T) == 4) return rf_atomic_exchange32(reinterpret_cast<uint32_t*>(pointer), desired);
++    if constexpr (sizeof(T) == 8) return rf_atomic_exchange64(reinterpret_cast<uint64_t*>(pointer), desired);
++  }
++#endif
++  return __atomic_exchange_n(pointer, desired, __ATOMIC_SEQ_CST);
++}
++
++template<class T> inline bool AtomicCompareExchange(T* pointer, T& expected, T desired) {
++#if defined(RECOMP_FAULTABLE_MEMORY)
++  if (AtomicBoundaryAligned(pointer)) {
++    T seen;
++    if constexpr (sizeof(T) == 4) {
++      seen = rf_atomic_cas32(reinterpret_cast<uint32_t*>(pointer), expected, desired);
++    } else if constexpr (sizeof(T) == 8) {
++      seen = rf_atomic_cas64(reinterpret_cast<uint64_t*>(pointer), expected, desired);
++    } else {
++      return __atomic_compare_exchange_n(pointer, &expected, desired, false,
++                                         __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
++    }
++    const bool success = seen == expected;
++    expected = seen;
++    return success;
++  }
++#endif
++  return __atomic_compare_exchange_n(pointer, &expected, desired, false,
++                                     __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
++}
++}  // namespace recomp::lift
+--- /dev/null
++++ b/src/runtime/atomic_arm64.S
+@@ -0,0 +1,88 @@
++// Aligned Darwin ARM64 guest RMW boundaries. All memory operations in this
++// range belong to guest write instructions, including their initial read.
++// Conservative full barriers preserve seq_cst; no LSE CPU feature required.
++.text
++.p2align 2
++.globl _rf_atomic_rmw_begin
++_rf_atomic_rmw_begin:
++
++.macro ENTER
++.cfi_startproc
++stp x29,x30,[sp,#-16]!
++.cfi_def_cfa_offset 16
++.cfi_offset x29,-16
++.cfi_offset x30,-8
++mov x29,sp
++.endm
++.macro LEAVE
++ldp x29,x30,[sp],#16
++.cfi_def_cfa_offset 0
++.cfi_restore x29
++.cfi_restore x30
++ret
++.cfi_endproc
++.endm
++
++.globl _rf_atomic_rmw_load32
++_rf_atomic_rmw_load32:
++ENTER
++dmb ish
++ldar w0,[x0]
++dmb ish
++LEAVE
++.globl _rf_atomic_rmw_load64
++_rf_atomic_rmw_load64:
++ENTER
++dmb ish
++ldar x0,[x0]
++dmb ish
++LEAVE
++
++.globl _rf_atomic_exchange32
++_rf_atomic_exchange32:
++ENTER
++dmb ish
++1: ldaxr w2,[x0]
++stlxr w3,w1,[x0]
++cbnz w3,1b
++dmb ish
++mov w0,w2
++LEAVE
++.globl _rf_atomic_exchange64
++_rf_atomic_exchange64:
++ENTER
++dmb ish
++1: ldaxr x2,[x0]
++stlxr w3,x1,[x0]
++cbnz w3,1b
++dmb ish
++mov x0,x2
++LEAVE
++
++.globl _rf_atomic_cas32
++_rf_atomic_cas32:
++ENTER
++dmb ish
++1: ldaxr w3,[x0]
++cmp w3,w1
++// x86 CMPXCHG performs a write cycle even on comparison failure.
++csel w5,w2,w3,eq
++stlxr w4,w5,[x0]
++cbnz w4,1b
++dmb ish
++mov w0,w3
++LEAVE
++.globl _rf_atomic_cas64
++_rf_atomic_cas64:
++ENTER
++dmb ish
++1: ldaxr x3,[x0]
++cmp x3,x1
++csel x5,x2,x3,eq
++stlxr w4,x5,[x0]
++cbnz w4,1b
++dmb ish
++mov x0,x3
++LEAVE
++.globl _rf_atomic_rmw_end
++_rf_atomic_rmw_end:

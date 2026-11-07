@@ -1,0 +1,31 @@
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -1230,6 +1230,15 @@
+         return;
+       }
+       SDL_Event e{};
++      // Match RFControls: move first so menu hover/build previews see the
++      // location before the completed tap. Button-only injection leaves the
++      // guest's own cursor stale even though the button carries coordinates.
++      e.type = SDL_EVENT_MOUSE_MOTION;
++      e.motion.which = SDL_TOUCH_MOUSEID;
++      e.motion.x = x;
++      e.motion.y = y;
++      q.push_back({t, e});
++      e = {};
+       e.type = type;
+       // A placeholder until InjectTestInput binds the current live window.
+       e.button.windowID = 1;
+@@ -1239,10 +1248,10 @@
+       e.button.y = y;
+       e.button.down = true;
+       e.button.clicks = 1;
+-      q.push_back({t, e});
++      q.push_back({t + 0.04, e});
+       e.button.down = false;
+       e.button.clicks = 0;
+-      q.push_back({t + 0.08, e});
++      q.push_back({t + 0.12, e});
+     } else if (c == "click" || c == "dblclick") {
+       bool right = n >= 3 && std::string(a) == "right";
+       SDL_Event e{};

@@ -99,6 +99,7 @@ def image(text, data, import_dir):
 IMPORTS = [
     ("kernel32.dll", ["ExitProcess", "OutputDebugStringA", "GetLastError", "GetCommandLineA",
                       "GetProfileStringA", "GetSystemDefaultLangID", "GetUserDefaultLangID",
+                      "GetSystemDefaultUILanguage",
                       "CreateEventA", "OpenEventA", "CreateMutexA", "OpenMutexA",
                       "CreateIoCompletionPort", "PostQueuedCompletionStatus",
                       "GetQueuedCompletionStatus", "CreateThread", "Sleep", "WaitForSingleObject",
@@ -256,6 +257,9 @@ def build_text(g):
     a += g.chk("lang: GetSystemDefaultLangID is en-US", g.eq(0x409))
     a += g.call("GetUserDefaultLangID")
     a += g.chk("lang: system default = user default", f"  cmp eax, dword ptr [{v['lang']:#x}]\n")
+    # GetSystemDefaultUILanguage returns LANGID (MSDN), configured en-US = 0x0409.
+    a += g.call("GetSystemDefaultUILanguage")
+    a += g.chk("lang: system UI language is en-US", g.eq(0x409))
     # -- Named objects (MSDN CreateEvent/CreateMutex/OpenEvent; NT
     # STATUS_OBJECT_TYPE_MISMATCH = ERROR_INVALID_HANDLE).
     a += g.call("CreateEventA", 0, 1, 0, g.str("evt"))
@@ -996,7 +1000,159 @@ def sizes(log):
     return [m for m in log if m[0] in keep]
 
 
+def locale_ui_only():
+    """Tiny actual lifted guest; hand-encoded x86 CALL/CMP/JNE (Intel SDM).
+
+    MSDN GetSystemDefaultUILanguage returns the system default LANGID.
+    Tests default en-US and explicit zh-CN identities, metadata and CP936 bytes.
+    No external assembler is needed for this focused API binding/return test.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        data = tl.Data(EXE)
+        data.va0 = EXE + DATA_RVA
+        iat, imp = data.imports([("kernel32.dll", ["GetSystemDefaultUILanguage", "GetSystemDefaultLangID", "GetUserDefaultLangID", "GetUserDefaultLCID", "GetACP", "GetOEMCP", "GetLocaleInfoW", "GetCPInfo", "MultiByteToWideChar", "WideCharToMultiByte", "GetLastError", "ExitProcess"])])
+        call = lambda name: b"\xff\x15" + struct.pack("<I", iat[("kernel32.dll", name)])
+        chinese = os.environ.get("WIN32TEST_GUEST_LOCALE") == "zh-CN"
+        lang, acp, oem = (0x804, 936, 936) if chinese else (0x409, 1252, 437)
+        text = bytearray()
+        branches = []
+        def push(value):
+            return b"\x68" + struct.pack("<I", value & 0xffffffff)
+        def invoke(name, *args):
+            nonlocal text
+            for arg in reversed(args):
+                text += push(arg)
+            text += call(name)
+        def expect(value):
+            nonlocal text
+            text += b"\x3d" + struct.pack("<I", value) + b"\x0f\x85"
+            branches.append(len(text))
+            text += b"\0" * 4
+        for name in ["GetSystemDefaultUILanguage", "GetSystemDefaultLangID", "GetUserDefaultLangID", "GetUserDefaultLCID"]:
+            invoke(name)
+            expect(lang)
+        invoke("GetACP")
+        expect(acp)
+        invoke("GetOEMCP")
+        expect(oem)
+        locale_buf = data.put(b"\0" * 64)
+        invoke("GetLocaleInfoW", 0x400, 1, locale_buf, 32)
+        expect(5)
+        text += b"\xa1" + struct.pack("<I", locale_buf)
+        expect(0x00380030 if chinese else 0x00340030)
+        invoke("GetCPInfo", 0, locale_buf)
+        expect(1)
+        text += b"\xa1" + struct.pack("<I", locale_buf)
+        expect(2 if chinese else 1)
+        # Real imported HLE calls, including the Save/Load basename path's
+        # MB_PRECOMPOSED=1. Length queries include the terminating UTF-16 NUL.
+        wide_flags = data.put(b"\0" * 32)
+        ascii_name = data.put(b"dist7.w3z\0")
+        for cp in (0, 1252, 936):
+            for flags in (1, 9):
+                invoke("MultiByteToWideChar", cp, flags, ascii_name, -1, 0, 0)
+                expect(10)
+                invoke("MultiByteToWideChar", cp, flags, ascii_name, -1, wide_flags, 16)
+                expect(10)
+                text += b"\xa1" + struct.pack("<I", wide_flags)
+                expect(0x00690064)
+                text += b"\xa1" + struct.pack("<I", wide_flags + 16)
+                expect(0x0000007a)
+        cp936_name = data.put(bytes.fromhex("d6 d0 ce c4 00"))
+        invoke("MultiByteToWideChar", 936, 1, cp936_name, -1, 0, 0)
+        expect(3)
+        invoke("MultiByteToWideChar", 936, 1, cp936_name, -1, wide_flags, 16)
+        expect(3)
+        text += b"\xa1" + struct.pack("<I", wide_flags)
+        expect(0x65874e2d)
+        # A too-small buffer must retain ERROR_INSUFFICIENT_BUFFER.
+        invoke("MultiByteToWideChar", 936, 1, cp936_name, -1, wide_flags, 2)
+        expect(0)
+        invoke("GetLastError")
+        expect(122)
+        # No broad mask acceptance: UTF-8 allows only zero/ERR_INVALID_CHARS;
+        # composite/glyph/unknown legacy flags are still outside our model.
+        for cp, flags in ((65001, 1), (65001, 9), (936, 2), (936, 3), (1252, 4), (936, 16)):
+            invoke("MultiByteToWideChar", cp, flags, ascii_name, -1, wide_flags, 16)
+            expect(0)
+            invoke("GetLastError")
+            expect(1004)
+        for flags in (0, 8):
+            invoke("MultiByteToWideChar", 65001, flags, ascii_name, -1, wide_flags, 16)
+            expect(10)
+        bad_utf8 = data.put(bytes.fromhex("ff 00"))
+        invoke("MultiByteToWideChar", 65001, 8, bad_utf8, 1, wide_flags, 16)
+        expect(0)
+        invoke("GetLastError")
+        expect(1113)
+        if chinese:
+            # Microsoft CP936/GBK mapping: D6 D0 CE C4 = U+4E2D U+6587 (中文).
+            source = data.put(bytes.fromhex("d6 d0 ce c4 00"))
+            wide = data.put(b"\0" * 16)
+            dest = data.put(b"\0" * 16)
+            invoke("MultiByteToWideChar", 0, 0, source, -1, 0, 0)
+            expect(3)
+            invoke("MultiByteToWideChar", 0, 0, source, -1, wide, 2)
+            expect(0)
+            invoke("GetLastError")
+            expect(122)
+            invoke("MultiByteToWideChar", 0, 0, source, -1, wide, 8)
+            expect(3)
+            text += b"\xa1" + struct.pack("<I", wide)
+            expect(0x65874e2d)
+            invoke("WideCharToMultiByte", 0, 0, wide, -1, dest, 4, 0, 0)
+            expect(0)
+            invoke("GetLastError")
+            expect(122)
+            invoke("WideCharToMultiByte", 0, 0, wide, -1, dest, 16, 0, 0)
+            expect(5)
+            text += b"\xa1" + struct.pack("<I", dest)
+            expect(0xc4ced0d6)
+            invalid = data.put(bytes.fromhex("81 00"))
+            invoke("MultiByteToWideChar", 936, 8, invalid, 1, wide, 8)
+            expect(0)
+            invoke("GetLastError")
+            expect(1113)
+        invoke("ExitProcess", 0)
+        fail = len(text)
+        invoke("ExitProcess", 1)
+        for branch in branches:
+            struct.pack_into("<i", text, branch, fail - branch - 4)
+        inst = os.path.join(tmp, "install")
+        os.makedirs(inst)
+        open(os.path.join(inst, "t.exe"), "wb").write(image(bytes(text), data, imp))
+        sym = os.path.join(tmp, "symbols")
+        os.makedirs(sym)
+        open(os.path.join(sym, "functions.tsv"), "w").write(
+            "entry\tmin\tmax\tchunks\tthunk\tnoreturn\tcallconv\tname\n"
+            "00401000\t00401000\t00401000\t1\t0\t0\t__stdcall\tentry\n")
+        for name, header in [("exports.tsv", "va\tkind\tmangled\tdemangled\n"),
+                             ("jumptables.tsv", "jmp\ttargets\n")]:
+            open(os.path.join(sym, name), "w").write(header)
+        manifest = os.path.join(tmp, "m.manifest")
+        open(manifest, "w").close()
+        gen = os.path.join(tmp, "gen")
+        lifter = os.environ.get("REFROZEN_UI_LIFTER", os.path.join(tl.ROOT, "build/host-tools/lifter/recomp_lift"))
+        subprocess.run([lifter, "--exe", os.path.join(inst, "t.exe"), "--symbols", sym,
+                        "--manifest", manifest, "--out", gen], check=True, capture_output=True)
+        harness = os.path.join(tmp, "harness.cpp")
+        open(harness, "w").write(HARNESS.replace("@KEY@", "Test").replace("@VALUE@", "Dword").replace("@DWORD@", "0"))
+        build = os.environ.get("REFROZEN_UI_BUILD", os.environ.get("REFROZEN_X86RECOMP_BUILD", os.path.join(tl.ROOT, "build/macos-baseline/x86recomp")))
+        binary = os.path.join(tmp, "test")
+        subprocess.run(["xcrun", "clang++", "-std=c++20", "-O1", "-I", os.path.join(tl.X86, "src"),
+                        harness, *[os.path.join(gen, n) for n in os.listdir(gen) if n.endswith(".cpp")],
+                        os.path.join(tl.X86, "src/runtime/lifted_table.cpp"), "-L", build,
+                        "-lrecomp_runtime", "-Wl,-rpath," + build, "-o", binary], check=True, capture_output=True)
+        run = subprocess.run([binary, inst, "A"], capture_output=True, text=True, timeout=30)
+        check("lang: system UI language is en-US" if not chinese else "lang: zh-CN identities and CP936 vectors", run.returncode, 0)
+        if run.returncode:
+            print(run.stderr[-1500:])
+    return 1 if failures else 0
+
+
 def main():
+    if "--locale-ui-only" in sys.argv:
+        return locale_ui_only()
     with tempfile.TemporaryDirectory() as tmp:
         binp, g = build_and_link(tmp)
         if binp:
