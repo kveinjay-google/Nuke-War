@@ -32,3 +32,8 @@ replace 6F4E6C80
 # Observe original world-frame update and render boundaries; bodies retained.
 replace 6F39C090
 replace 6F6081C0
+
+# Resolve native console geometry in the mobile display aspect.
+replace 6F6058F0
+# Normalize offsets based on already resolved CGrid bounds.
+replace 6F606770

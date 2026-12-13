@@ -1,0 +1,39 @@
+diff --git a/src/runtime/hle/kernel32.cpp b/src/runtime/hle/kernel32.cpp
+--- a/src/runtime/hle/kernel32.cpp
++++ b/src/runtime/hle/kernel32.cpp
+@@ -445,11 +445,14 @@
+   return 0;
+ }
+ 
++// The active context already owns this guest thread (NewThread initializes
++// c.thread, and CallGuest preserves it). Avoid a host TLS lookup per getter;
++// keep all values in the guest TEB so direct guest reads observe the same data.
+ HLE("kernel32.dll", GetLastError, 0) {
+-  return Rd32(CurrentThread()->teb + 0x34);
++  return Rd32(c.thread->teb + 0x34);
+ }
+ HLE("kernel32.dll", SetLastError, 1) {
+-  SetLastError(Arg(c, 0));
++  Wr32(c.thread->teb + 0x34, Arg(c, 0));
+   return 0;
+ }
+ 
+@@ -784,14 +787,15 @@
+ HLE("kernel32.dll", TlsGetValue, 1) {
+   uint32_t i = Arg(c, 0);
+   if (i >= 64) return 0;
+-  SetLastError(0);
+-  return Rd32(CurrentThread()->teb + 0xE10 + 4 * i);
++  const uint32_t teb = c.thread->teb;
++  Wr32(teb + 0x34, 0);
++  return Rd32(teb + 0xE10 + 4 * i);
+ }
+ 
+ HLE("kernel32.dll", TlsSetValue, 2) {
+   uint32_t i = Arg(c, 0);
+   if (i >= 64) return 0;
+-  Wr32(CurrentThread()->teb + 0xE10 + 4 * i, Arg(c, 1));
++  Wr32(c.thread->teb + 0xE10 + 4 * i, Arg(c, 1));
+   return 1;
+ }
+ 

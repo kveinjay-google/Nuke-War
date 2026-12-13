@@ -1,0 +1,18 @@
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -1508,7 +1508,14 @@
+     for (const auto& [hwnd, window] : g_windows)
+       if (focus && focus == window.sdl && !window.destroyed) owns = true;
+   }
+-  owns = owns && SDL_GetKeyboardFocus() == focus;
++#if defined(SDL_PLATFORM_IOS)
++  // UIKit may not establish SDL mouse/keyboard focus on connection/resume.
++  // A live software-cursor game still owns its client pointer in that case.
++  const bool softwareClient = g_software_cursor.load() && (owns || !focus);
++#else
++  constexpr bool softwareClient = false;
++#endif
++  owns = (owns && SDL_GetKeyboardFocus() == focus) || softwareClient;
+   const bool visible = !owns || (!g_software_cursor.load() && g_cursor_count.load() >= 0 &&
+       (!g_cursor_selected.load() || g_cursor_handle.load() != 0));
+   if (SDL_CursorVisible() != visible) {

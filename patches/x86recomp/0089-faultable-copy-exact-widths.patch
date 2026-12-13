@@ -1,0 +1,60 @@
+diff --git a/src/runtime/faultable_copy_arm64.S b/src/runtime/faultable_copy_arm64.S
+--- a/src/runtime/faultable_copy_arm64.S
++++ b/src/runtime/faultable_copy_arm64.S
+@@ -16,12 +16,56 @@
+ .cfi_offset x29,-16
+ .cfi_offset x30,-8
+ mov x29,sp
++// Exact guest widths only: never read or write beyond the requested range.
++// Keep the opaque throwing call and frame/CFI unchanged for GuestResume.
++// Preserve byte-copy partial progress at protection boundaries. Darwin arm64
++// host pages are >=4KiB; conservatively fall back at every 4KiB boundary.
+ cbz x2,2f
++cmp x2,#16
++b.hi 1f
++and x3,x0,#0xfff
++add x3,x3,x2
++cmp x3,#4096
++b.hi 1f
++and x3,x1,#0xfff
++add x3,x3,x2
++cmp x3,#4096
++b.hi 1f
++cmp x2,#4
++b.eq 4f
++cmp x2,#8
++b.eq 8f
++cmp x2,#1
++b.eq 3f
++cmp x2,#2
++b.eq 5f
++cmp x2,#16
++b.eq 6f
+ 1:
+ ldrb w3,[x1],#1
+ strb w3,[x0],#1
+ subs x2,x2,#1
+ b.ne 1b
++b 2f
++3:
++ldrb w3,[x1]
++strb w3,[x0]
++b 2f
++4:
++ldr w3,[x1]
++str w3,[x0]
++b 2f
++5:
++ldrh w3,[x1]
++strh w3,[x0]
++b 2f
++6:
++ldr q0,[x1]
++str q0,[x0]
++b 2f
++8:
++ldr x3,[x1]
++str x3,[x0]
+ 2:
+ ldp x29,x30,[sp],#16
+ .cfi_def_cfa_offset 0

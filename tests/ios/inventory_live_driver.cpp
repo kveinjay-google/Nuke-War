@@ -73,6 +73,7 @@ struct Driver {
 #endif
               if (op == "sample") parsed = bool(request >> tag);
               if (op == "skill") parsed = bool(request >> slot >> button >> tag) && slot<12 && (button==0||button==1||button==3);
+              if (op == "use") parsed = bool(request >> slot >> tag);
               if (op == "drop") parsed = bool(request >> slot >> tag);
               if (op == "inspect") parsed = bool(request >> slot >> tag);
               if (op == "drag") parsed = bool(request >> slot >> point.x >> point.y >> tag);
@@ -92,9 +93,9 @@ struct Driver {
             auto frame = latest();
             auto hit = inventory();
             bool queued = false;
-            if (hit && (op == "drop" || op == "drag" || op == "inspect")) {
+            if (hit && (op == "use" || op == "drop" || op == "drag" || op == "inspect")) {
               hit->slot = slot;
-              queued = queueInventory(*hit, commandWindow(), op == "drag" ? std::optional<Point>(point) : std::nullopt,op == "inspect" ? 0 : 3);
+              queued = queueInventory(*hit, commandWindow(), op == "drag" ? std::optional<Point>(point) : std::nullopt,op == "inspect" ? 0 : op == "use" ? 1 : 3);
             }
             if (op == "skill" && frame) queued = queue(frame,slot,commandWindow(),int(button));
             std::ofstream result(output, std::ios::app);
@@ -109,7 +110,7 @@ struct Driver {
                      << "],\"center\":[" << (cell.rect.left + cell.rect.right) / 2
                      << ',' << (cell.rect.top + cell.rect.bottom) / 2 << "]}";
             }
-            result << "]";
+            result << "],\"item_target_action\":" << inventoryTargetAction();
             if(op=="skill"||op=="sample") {
               result << ",\"command_frame\":" << (frame?"true":"false") << ",\"cells\":[";
               if(frame)for(unsigned i=0;i<12;++i){

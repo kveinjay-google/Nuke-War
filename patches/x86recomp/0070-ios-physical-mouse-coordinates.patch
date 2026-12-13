@@ -1,0 +1,91 @@
+diff --git a/src/runtime/hle/user32_window.cpp b/src/runtime/hle/user32_window.cpp
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -176,6 +176,16 @@
+ // valid while g_pointer_inside. Written on the main thread.
+ std::atomic<bool> g_pointer_inside{false};
+ std::atomic<int32_t> g_real_x{0}, g_real_y{0};
++// SDL 3.4.18 UIKit hover/indirect-pointer events use SDL_GLOBAL_MOUSE_ID (0).
++// They carry view points even when pointer lock was requested; SDL then zeros
++// their relative deltas. GCMouse button callbacks may still use a device ID.
++#if defined(SDL_PLATFORM_IOS)
++constexpr bool kUIKitMouseCoordinates = true;
++#else
++constexpr bool kUIKitMouseCoordinates = false;
++#endif
++SDL_WindowID g_absolute_mouse_window = 0;  // last physical motion, event owner
++
+ // The player's choice (Ctrl+Cmd+F, the window's own fullscreen control):
+ // windowed overrides the fullscreen policy until chosen again.
+ std::atomic<bool> g_user_windowed{false};
+@@ -712,7 +722,11 @@
+ #else
+       constexpr bool ios_touch_coordinates = false;
+ #endif
+-      if (e.motion.which==hle::nativeHUDPointer || hle::UseAbsoluteTouch(ios_touch_coordinates, e.motion.which == SDL_TOUCH_MOUSEID)) {
++      const bool absolute_host = kUIKitMouseCoordinates && e.motion.which == 0;
++      if (kUIKitMouseCoordinates && e.motion.which != SDL_TOUCH_MOUSEID &&
++          e.motion.which != hle::nativeHUDPointer)
++        g_absolute_mouse_window = absolute_host ? e.motion.windowID : 0;
++      if (absolute_host || e.motion.which==hle::nativeHUDPointer || hle::UseAbsoluteTouch(ios_touch_coordinates, e.motion.which == SDL_TOUCH_MOUSEID)) {
+         const auto point = hle::TouchScreenPoint(px, py, ox, oy, clipped,
+                                                g_clip.l, g_clip.t, g_clip.r, g_clip.b);
+         g_mouse_x = point.x;
+@@ -747,6 +761,7 @@
+       break;
+     }
+     case SDL_EVENT_WINDOW_MOUSE_LEAVE:
++      if (g_absolute_mouse_window == e.window.windowID) g_absolute_mouse_window = 0;
+       g_pointer_inside = false;
+       break;
+     // The window's own control (green button, Esc in a fullscreen Space)
+@@ -827,9 +842,13 @@
+ #else
+       constexpr bool ios_button_coordinates = false;
+ #endif
++      // Match the last physical motion's coordinate space. UIKit absolute
++      // motion and GCMouse buttons can have different IDs while lock is requested.
++      // Real relative motion clears this state; desktop/Android retain their path.
++      const bool absolute_host = kUIKitMouseCoordinates &&
++          (e.button.which == 0 || g_absolute_mouse_window == e.button.windowID);
+       // Explicit native envelopes also support host-only integration tests.
+-      // Ordinary host mouse/synthesized events retain virtual cursor semantics.
+-      if (native_button || hle::UseAbsoluteTouch(ios_button_coordinates,
++      if (absolute_host || native_button || hle::UseAbsoluteTouch(ios_button_coordinates,
+                                                 e.button.which == SDL_TOUCH_MOUSEID)) {
+         // A repeated tap may produce no motion event, and the guest may
+         // have re-centred since the last one. The button owns its position.
+@@ -846,6 +865,19 @@
+         g_mouse_y = point.y;
+       }
+       int x = g_mouse_x - ox, y = g_mouse_y - oy;  // latest event position
++      // Bounded consumer-side evidence complements the producer's input-mouse
++      // log: no motion spam, guest reads, typed text or per-frame allocation.
++      if (kUIKitMouseCoordinates && e.button.which != SDL_TOUCH_MOUSEID &&
++          e.button.which != hle::nativeHUDPointer && !native_button) {
++        static unsigned coordinate_logs = 0;
++        if (coordinate_logs < 128) {
++          ++coordinate_logs;
++          std::fprintf(stderr, "input-mouse-map: ticks=%llu window=%u device=%u edge=%s button=%u route=%s host=%.2f,%.2f guest=%d,%d\n",
++                       (unsigned long long)SDL_GetTicks(), e.button.windowID, e.button.which,
++                       down ? "down" : "up", e.button.button,
++                       absolute_host ? "absolute" : "relative", e.button.x, e.button.y, x, y);
++        }
++      }
+       if (e.button.button >= SDL_BUTTON_LEFT && e.button.button <= SDL_BUTTON_X2) {
+         // SDL: left, middle, right, X1, X2; DirectInput: left, right, middle.
+         static const uint8_t kDiButton[] = {0, 2, 1, 3, 4};
+diff --git a/src/runtime/hle/touch_pointer.h b/src/runtime/hle/touch_pointer.h
+--- a/src/runtime/hle/touch_pointer.h
++++ b/src/runtime/hle/touch_pointer.h
+@@ -1,8 +1,8 @@
+ #pragma once
+ #include <algorithm>
+ namespace recomp::hle {
+-// Synthetic iOS touch has a position; physical mouse movement retains the
+-// existing relative/exclusive cursor semantics on every platform.
++// This predicate identifies synthetic mobile touch only. Physical-pointer
++// coordinate provenance is handled by the event pump (including UIKit hover).
+ constexpr bool UseAbsoluteTouch(bool ios, bool synthetic_touch) {
+   return ios && synthetic_touch;
+ }

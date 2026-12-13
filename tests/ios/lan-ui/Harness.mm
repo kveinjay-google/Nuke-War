@@ -13,7 +13,7 @@ static UIView* find(UIView* v,NSString* key){if([v.accessibilityIdentifier isEqu
  __block int step=0;__block BOOL layout=NO;__block RFLanSettingsController* panel=nil;
  [NSTimer scheduledTimerWithTimeInterval:.6 repeats:YES block:^(NSTimer* timer){
   NSString* failure=nil;
-  if(step==0){[ui showPage:1];UIButton* entry=(UIButton*)find(ui.view,@"launcher.lan");if(!entry)failure=@"resources-entry";else{[entry sendActionsForControlEvents:UIControlEventTouchUpInside];panel=(RFLanSettingsController*)ui.presentedViewController;panel.defaults=defaults;}}
+  if(step==0){[ui showPage:5];UIButton* entry=(UIButton*)find(ui.view,@"launcher.lan");if(!entry)failure=@"settings-entry";else{[entry sendActionsForControlEvents:UIControlEventTouchUpInside];panel=(RFLanSettingsController*)ui.presentedViewController;panel.defaults=defaults;}}
   else if(step==1){
    [panel.view layoutIfNeeded];if(![panel isKindOfClass:RFLanSettingsController.class]||!panel.view.window)failure=@"modal-not-presented";
    else {

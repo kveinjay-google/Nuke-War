@@ -10,10 +10,12 @@ int main() {
   for (size_t i = 0; i < source.size(); ++i) source[i] = (i * 37 + 11) & 255;
   for (size_t size = 0; size <= 128; ++size) {
     for (size_t offset = 0; offset < 16; ++offset) {
-      output.fill(0xcd);
-      rf_faultable_copy(output.data() + offset, source.data() + offset, size);
-      for (size_t i = 0; i < output.size(); ++i)
-        assert(output[i] == ((i >= offset && i < offset + size) ? source[i] : 0xcd));
+      for (size_t source_offset = 0; source_offset < 16; ++source_offset) {
+        output.fill(0xcd);
+        rf_faultable_copy(output.data() + offset, source.data() + source_offset, size);
+        for (size_t i = 0; i < output.size(); ++i)
+          assert(output[i] == ((i >= offset && i < offset + size) ? source[source_offset + i - offset] : 0xcd));
+      }
     }
   }
   rf_faultable_copy(nullptr, nullptr, 0);

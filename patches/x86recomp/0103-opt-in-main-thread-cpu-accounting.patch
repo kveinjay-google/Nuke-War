@@ -1,0 +1,146 @@
+--- a/src/runtime/stall.cpp
++++ b/src/runtime/stall.cpp
+@@ -1,6 +1,8 @@
+ // Stall recorder: see stall.h.
+ 
+ #include "runtime/stall.h"
++#include "runtime/active_cpu_accounting.h"
++#include <time.h>
+ 
+ #include <pthread.h>
+ #include <unistd.h>
+@@ -123,7 +125,24 @@
+ unsigned g_reports = 0;
+ unsigned g_suppressed = 0;
+ 
++bool g_cpu_on = false;
++ActiveCpuAccounting<kCatCount> g_cpu;
++bool ThreadCpuNs(uint64_t& result) {
++  timespec ts{};
++  if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0 || ts.tv_sec < 0 ||
++      ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000) return false;
++  constexpr uint64_t billion = 1000000000;
++  if (uint64_t(ts.tv_sec) > (UINT64_MAX - uint64_t(ts.tv_nsec)) / billion) return false;
++  result = uint64_t(ts.tv_sec) * billion + uint64_t(ts.tv_nsec);
++  return true;
++}
++
+ inline void Charge(uint64_t now) {
++  if (g_cpu_on) {
++    uint64_t cpu = 0;
++    const bool ok = ThreadCpuNs(cpu);
++    g_cpu.Charge(g_cur, cpu, ok);
++  }
+   uint64_t d = now - g_last;
+   g_last = now;
+   g_cat_ticks[g_cur] += d;
+@@ -344,7 +363,8 @@
+ 
+ // One stall's report (recorder time: charged to the next frame).
+ void Report(uint64_t from, uint64_t to, const char* phase, const uint64_t* cat, const uint32_t* entries,
+-            uint64_t file_bytes, uint32_t file_ops, std::vector<ImportStat>& imps) {
++            uint64_t file_bytes, uint32_t file_ops, std::vector<ImportStat>& imps,
++            const ActiveCpuAccounting<kCatCount>& cpu_frame) {
+   char buf[160];
+   std::snprintf(buf, sizeof buf, "stall: frame %u took %.1f ms at t=%.2f s [%s", g_frame, Ms(to - from),
+                 Ms(to - g_t0) / 1000.0, phase);
+@@ -400,6 +420,14 @@
+     std::snprintf(buf, sizeof buf, "%s %s x%u", shown ? "," : " | untimed:", s.name, s.calls);
+     line += buf;
+     shown++;
++  }
++  if (g_cpu_on) {
++    line += cpu_frame.valid ? " | cpu-ns:" : " | cpu-ns: INVALID";
++    if (cpu_frame.valid) for (int c = 0; c < kCatCount; ++c) {
++      std::snprintf(buf, sizeof buf, " %s=%llu", kCatNames[c],
++                    static_cast<unsigned long long>(cpu_frame.ns[c]));
++      line += buf;
++    }
+   }
+   line += SampleSummary(from, to);
+   WarnF("%s\n", line.c_str());
+@@ -439,6 +467,8 @@
+     for (int i = 0; i < g_ntouched; i++) imps.push_back(g_imp[g_touched[i]]);
+     if (g_imp[kMoreSlot].name) imps.push_back(g_imp[kMoreSlot]);
+   }
++  const auto cpu_frame = g_cpu;
++  g_cpu.ResetFrame();
+   std::memset(g_cat_ticks, 0, sizeof g_cat_ticks);
+   std::memset(g_cat_entries, 0, sizeof g_cat_entries);
+   g_file_bytes = 0;
+@@ -465,7 +495,7 @@
+   }
+   g_reports++;
+   EnterSlow(kRecorder);
+-  Report(from, now, phase, cat, entries, file_bytes, file_ops, imps);
++  Report(from, now, phase, cat, entries, file_bytes, file_ops, imps, cpu_frame);
+   LeaveSlow();
+   const uint64_t after = Now();
+   for (int i = 0; i < g_depth; i++) g_stack[i].start = after;
+@@ -529,6 +559,13 @@
+   if (const char* m = Env("STALL_MAX")) g_max_reports = unsigned(std::atoi(m));
+   g_tag_expr = Env("STALL_TAG");
+   if (const char* t = Env("TEST_STALL_REPORT_MS")) g_test_report_ms = unsigned(std::atoi(t));
++  const char* cpu_env = Env("STALL_CPU");
++  g_cpu_on = cpu_env && std::strcmp(cpu_env, "1") == 0;
++  if (g_cpu_on) {
++    uint64_t cpu = 0;
++    const bool ok = ThreadCpuNs(cpu);
++    g_cpu.Begin(cpu, ok);
++  }
+   g_t0 = g_last = g_frame_start = Now();
+   unsigned period = 2000;
+   if (const char* p = Env("STALL_SAMPLE_US")) period = unsigned(std::atoi(p));
+--- a/src/runtime/stall.h
++++ b/src/runtime/stall.h
+@@ -18,6 +18,10 @@
+ // functions it was seen in. <ID>_STALL_TAG=<expr> (FATAL_DUMP's syntax): a
+ // guest value printed with each report, to tell game states apart.
+ // <ID>_STALL_MAX=n (default 200): reports after the nth are counted only.
++//
++// <ID>_STALL_CPU=1: opt-in main-thread CPU nanoseconds per category.
++// Diagnostic overhead applies; INVALID frames must be excluded, never treated as zero.
++// No extra thread; combine with STALL_SAMPLE_US=0. Wall timing fields are unchanged.
+ //
+ // Off (no <ID>_STALL), every hook is one predictable branch.
+ 
+--- /dev/null
++++ b/src/runtime/active_cpu_accounting.h
+@@ -0,0 +1,37 @@
++#pragma once
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <limits>
++
++namespace recomp::stall {
++// Caller supplies the main thread CPU clock, never wall time. No worker or allocation.
++template <size_t Categories> struct ActiveCpuAccounting {
++  std::array<uint64_t, Categories> ns{};
++  uint64_t last = 0;
++  bool anchored = false;
++  bool valid = false;
++  void Begin(uint64_t now, bool ok) {
++    ns.fill(0);
++    last = now;
++    anchored = valid = ok;
++  }
++  void ResetFrame() {
++    ns.fill(0);
++    valid = anchored;
++  }
++  void Charge(size_t category, uint64_t now, bool ok) {
++    if (!ok) { anchored = valid = false; return; }
++    if (!anchored) { last = now; anchored = true; valid = false; return; }
++    if (now < last || category >= Categories) {
++      last = now; valid = false; return;
++    }
++    const uint64_t delta = now - last;
++    last = now;
++    if (delta > std::numeric_limits<uint64_t>::max() - ns[category]) {
++      valid = false; return;
++    }
++    ns[category] += delta;
++  }
++};
++} // namespace recomp::stall

@@ -20,6 +20,10 @@ namespace hle=recomp::hle;
 using recomp::RawInput;
 int g_mouse_x=400,g_mouse_y=300,g_real_x=0,g_real_y=0;
 bool g_pointer_inside=false;
+unsigned g_active=1;
+struct CameraSample{int x,y,w,h;bool focused,arrow;};
+std::vector<CameraSample> cameraSamples;
+@MOUSE_ROUTE_STATE@
 constexpr SDL_MouseID kTestPointer=1234;
 struct { bool on=true; unsigned hwnd=1; int l=0,t=0,r=800,b=600; } g_clip;
 struct Window { unsigned class_style=0; } window;
@@ -54,6 +58,10 @@ Window* Win(unsigned){return &window;}
 @HANDLERS@
 default:break;
 }}
+void ObserveKey(bool down,uint8_t vk){
+const uint32_t h=1;
+@KEY_CAMERA@
+}
 void Expect(bool ok,const char* name){if(!ok){fprintf(stderr,"FAIL %s: %s\n",name,SDL_GetError());exit(1);}}
 void Pump(){ SDL_Event e; while(SDL_PollEvent(&e)) Handle(e); PumpNativeTargetTap(); }
 void Recenter(){g_mouse_x=400;g_mouse_y=300;}
@@ -148,6 +156,37 @@ messages.clear();buttonEdges.clear();
 Expect(hle::PushNativeTargetTap(SDL_GetWindowID(w),.5f,.5f),"keyboard held cancellation queued");Pump();SDL_Delay(45);Pump();
 SDL_Event escape{};escape.type=SDL_EVENT_KEY_DOWN;escape.key.key=SDLK_ESCAPE;Handle(escape);
 Expect(buttonEdges==std::vector<int>({1,0})&&!g_key_down[1].load(),"keyboard cancellation balances owned held button");
+// Hand-computed Win32 clipped cursor boundaries, unchanged for all clients.
+for(Uint32 device:{Uint32(0),Uint32(55)}){
+ for(auto delta: {std::pair{-10000.f,0.f},std::pair{10000.f,0.f},std::pair{0.f,-10000.f},std::pair{0.f,10000.f},std::pair{-10000.f,-10000.f},std::pair{10000.f,10000.f}}){
+  Recenter();messages.clear();deltas.clear();cameraSamples.clear();
+  hle::nativePhysicalCameraObserver.store([](int x,int y,int w,int h,bool f,bool a){cameraSamples.push_back({x,y,w,h,f,a});});
+  SDL_Event edge{};edge.type=SDL_EVENT_MOUSE_MOTION;edge.motion.windowID=SDL_GetWindowID(w);
+  edge.motion.which=device;edge.motion.x=400;edge.motion.y=300;
+  edge.motion.xrel=delta.first;edge.motion.yrel=delta.second;Handle(edge);
+  const int x=delta.first<0?0:delta.first>0?799:400;
+  const int y=delta.second<0?0:delta.second>0?599:300;
+  Expect(g_mouse_x==x&&g_mouse_y==y&&!messages.empty()&&messages.back().x==x&&messages.back().y==y,
+         "all physical sources reach original four edges and corners");
+  Expect(!cameraSamples.empty()&&cameraSamples.back().x==x&&cameraSamples.back().y==y&&cameraSamples.back().w==800&&cameraSamples.back().h==600&&cameraSamples.back().focused,
+         "observer receives mapped cursor despite interior SDL coordinates");
+  edge.motion.xrel=0;edge.motion.yrel=0;Handle(edge);
+  Expect(g_mouse_x==x&&g_mouse_y==y,"stationary edge remains available to original camera loop");
+ }
+}
+cameraSamples.clear();g_active=0;ObservePhysicalCamera(1,0,300);
+Expect(cameraSamples.size()==1&&!cameraSamples.back().focused,"unfocused mapped observer retains focus gate");g_active=1;
+cameraSamples.clear();
+for(uint8_t vk:{0x25,0x26,0x27,0x28})ObserveKey(true,vk);
+Expect(cameraSamples.size()==4&&std::all_of(cameraSamples.begin(),cameraSamples.end(),[](auto v){return v.arrow&&v.focused;}),"original four arrow keys notify exploration");
+cameraSamples.clear();ObserveKey(false,0x25);ObserveKey(true,0x41);
+Expect(cameraSamples.empty(),"key release and command keys keep follow");
+// Synthetic pointer movement must never interrupt physical camera follow.
+for(Uint32 device:{Uint32(SDL_TOUCH_MOUSEID),Uint32(SDL_PEN_MOUSEID),hle::nativeHUDPointer,kTestPointer}){
+ cameraSamples.clear();SDL_Event e{};e.type=SDL_EVENT_MOUSE_MOTION;e.motion.windowID=SDL_GetWindowID(w);e.motion.which=device;
+ e.motion.xrel=-10000;Handle(e);Expect(cameraSamples.empty(),"synthetic pointer never requests physical camera exploration");
+}
+hle::nativePhysicalCameraObserver.store(nullptr);
 #ifndef SDL_PLATFORM_IOS
 messages.clear();Recenter();
 Expect(hle::PushNativeTouchButton(SDL_GetWindowID(w),SDL_BUTTON_LEFT,true,true,111,222),"host native tap push");Pump();
@@ -246,7 +285,39 @@ hle::SetMouseInvertY(false);
 Recenter();SDL_SendMouseMotion(0,w,55,true,7,-3);Pump();
 // Physical button coordinates must not replace the virtual/recentred cursor.
 SDL_Event physical{};physical.type=SDL_EVENT_MOUSE_BUTTON_DOWN;physical.button.windowID=SDL_GetWindowID(w);physical.button.which=55;physical.button.button=SDL_BUTTON_LEFT;physical.button.x=30;physical.button.y=40;
+hle::SetMouseSpeed(5.f);
+Recenter();deltas.clear();SDL_SendMouseMotion(0,w,55,true,7,-3);Pump();
+Expect(g_mouse_x==435&&g_mouse_y==285&&deltas==std::vector<int>({35,-15}),"speed scales cursor and raw motion together");
+Handle(physical);Expect(messages.back().x==435&&messages.back().y==285,"scaled click matches cursor");
+physical.type=SDL_EVENT_MOUSE_BUTTON_UP;Handle(physical);physical.type=SDL_EVENT_MOUSE_BUTTON_DOWN;
+Recenter();deltas.clear();Handle(camera);
+Expect(g_mouse_x==210&&g_mouse_y==190&&deltas==std::vector<int>({2,-4}),"mouse speed excludes touch");
+hle::SetMouseSpeed(.5f);
+Recenter();deltas.clear();SDL_SendMouseMotion(0,w,55,true,8,-4);Pump();
+Expect(g_mouse_x==404&&g_mouse_y==298&&deltas==std::vector<int>({4,-2}),"slow pointer");
+hle::SetMouseSpeed(1.f);
+Recenter();SDL_SendMouseMotion(0,w,55,true,7,-3);Pump();
 Handle(physical);Expect(messages.back().x==407&&messages.back().y==297,"physical button preserves virtual cursor");
+// Rollback contract from TestFlight 9: every physical source retains the
+// clipped guest cursor. A UIKit hover followed by a device button must never
+// relabel that device's coordinate space. Hand-computed: (400,300)+(7,-3).
+Recenter();messages.clear();deltas.clear();
+SDL_Event hover{};hover.type=SDL_EVENT_MOUSE_MOTION;
+hover.motion.windowID=SDL_GetWindowID(w);hover.motion.which=0;
+hover.motion.x=125;hover.motion.y=90;hover.motion.xrel=7;hover.motion.yrel=-3;
+Handle(hover);
+Expect(g_mouse_x==407&&g_mouse_y==297&&deltas==std::vector<int>({7,-3}),
+       "build9 global physical motion preserves relative cursor");
+for(Uint32 device:{Uint32(0),Uint32(55)})for(Uint8 button:{Uint8(SDL_BUTTON_LEFT),Uint8(SDL_BUTTON_RIGHT)}){
+ Recenter();messages.clear();buttonEdges.clear();
+ SDL_Event click{};click.type=SDL_EVENT_MOUSE_BUTTON_DOWN;click.button.windowID=SDL_GetWindowID(w);
+ click.button.which=device;click.button.button=button;click.button.x=30;click.button.y=40;
+ Handle(click);click.type=SDL_EVENT_MOUSE_BUTTON_UP;Handle(click);
+ Expect(messages.size()==2&&messages[0].x==400&&messages[0].y==300&&
+        messages[1].x==400&&messages[1].y==300&&buttonEdges==std::vector<int>({1,0}),
+        "build9 physical buttons preserve recentered guest cursor");
+ Expect(!messages[0].native&&!messages[1].native,"physical buttons never become contextual touch");
+}
 // Native completed-tap metadata must not alter ordinary Win32 button semantics.
 // The Win32 contract treats only click count 2 as double-click (CS_DBLCLKS).
 window.class_style=CS_DBLCLKS;

@@ -1,0 +1,11 @@
+--- a/src/runtime/hle/native_runtime_options.h
++++ b/src/runtime/hle/native_runtime_options.h
+@@ -13,7 +13,7 @@
+ inline std::atomic<NativePhysicalCameraObserver> nativePhysicalCameraObserver{nullptr};
+ inline std::atomic<float> nativeMouseSpeed{1.f};
+ inline void SetMouseSpeed(float speed){
+-  nativeMouseSpeed.store(speed>=.5f&&speed<=2.f?speed:1.f,std::memory_order_relaxed);
++  nativeMouseSpeed.store(speed>=.5f&&speed<=5.f?speed:1.f,std::memory_order_relaxed);
+ }
+ inline std::atomic<bool> nativeMouseInvertY{false};
+ inline void SetMouseInvertY(bool invert){nativeMouseInvertY.store(invert,std::memory_order_relaxed);}

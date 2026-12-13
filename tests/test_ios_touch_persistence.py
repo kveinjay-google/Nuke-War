@@ -14,13 +14,22 @@ tables=section('struct Key {','\n}\n#include "CommandPopupPanel.inc"')
 scans=sorted(set(re.findall(r'SDL_SCANCODE_\w+',tables))-{'SDL_SCANCODE_UNKNOWN'})
 fixture=r'''#import <Foundation/Foundation.h>
 #include "TouchControlsModel.h"
+#include "CameraGesturePreferences.h"
+#include "SkillGesturePreferences.h"
 #include "CameraFollow.h"
 #include "HudPresentation.h"
+#include "PortraitLayout.h"
 #include "runtime/hle/native_runtime_options.h"
 using namespace refrozen::ios;
 static NSUserDefaults* isolated;
 @interface RFStorage:NSObject
 + (NSUserDefaults*)standardUserDefaults;
+@end
+@interface UISlider:NSObject
+@property(nonatomic) NSInteger tag;
+@property(nonatomic) float value;
+@end
+@implementation UISlider
 @end
 @implementation RFStorage
 + (NSUserDefaults*)standardUserDefaults{return isolated;}
@@ -36,6 +45,8 @@ NSString* const kPreferences=@"ReFrozen.TouchControls.v1";
 - (void)save;
 - (void)reload;
 - (void)resetSettings;
+- (void)slider:(UISlider*)slider;
+- (double)joystickDiameterForHeight:(double)height;
 @end
 @implementation RFControls
 - (void)reload {
@@ -44,7 +55,7 @@ NSString* const kPreferences=@"ReFrozen.TouchControls.v1";
 - (void)setNeedsLayout {}
 - (void)releaseInputs {}
 - (void)buildSettings {}
-'''+section('- (void)validatePreferences {','- (NSString*)text:')+section('- (void)save {','- (void)toggleCollapse')+section('- (void)resetSettings {','#include "CustomKeyPanel.inc"')+r'''
+'''+section('- (void)validatePreferences {','- (NSString*)text:')+section('- (void)syncPortraits {','- (void)toggleCollapse')+section('- (double)joystickDiameterForHeight:','- (void)safeAreaInsetsDidChange {')+section('- (void)slider:','- (void)leftHand:')+section('- (void)resetSettings {','#include "CustomKeyPanel.inc"')+r'''
 @end
 #undef NSUserDefaults
 static void check(bool ok,const char* label){if(!ok){fprintf(stderr,"FAIL %s\n",label);exit(1);}}
@@ -62,12 +73,19 @@ int main(int argc,const char** argv){@autoreleasepool {
   c.preferences[@"hiddenIcons"][@"stop"]=@YES;
   c.preferences[@"language"]=@"en";c.preferences[@"left"]=@YES;
   c.preferences[@"scale"]=@1.25;c.preferences[@"opacity"]=@.65;
+  UISlider* slider=[UISlider new];slider.tag=3;slider.value=1.75;[c slider:slider];
+  check([c.preferences[@"joystickScale"] doubleValue]==1.75&&[c.preferences[@"scale"] doubleValue]==1.25&&[c.preferences[@"opacity"] doubleValue]==.65,"joystick slider changes only stick size");
+  check(fabs([c joystickDiameterForHeight:768]-186.55)<.001&&fabs([c joystickDiameterForHeight:360]-157.85)<.001,"independent joystick diameter on tablet and phone");
+  slider.tag=1;slider.value=.75;[c slider:slider];
+  check(fabs([c joystickDiameterForHeight:768]-186.55)<.001,"button slider preserves joystick diameter");
+  slider.tag=1;slider.value=1.25;[c slider:slider];
   c.preferences[@"raceMode"]=@"manual";c.preferences[@"race"]=@0;
   c.preferences[@"bindings"][@"attack"]=@"Q";
   c.preferences[@"groups"][@"4"]=@YES;
   c.preferences[@"hiddenIcons"][@"group0"]=@NO;c.preferences[@"hiddenIcons"][@"custom1"]=@NO;
   c.preferences[@"positions"][@"custom1"]=@[@.61,@.52];
   c.preferences[@"bindings"][@"custom1"]=@"L";c.preferences[@"keyModifiers"][@"custom1"]=@7;
+  c.preferences[@"mousePointerSpeed"]=@1.5;c.preferences[@"cameraDragSpeed"]=@0.5;
   [c save];check([isolated synchronize],"storage flush");
  }else{
   check(c.collapsed&&recomp::hle::PhysicalMouseY(2,false)==-2&&[c.preferences[@"showPerformance"] boolValue],"runtime options survive process restart");
@@ -78,6 +96,7 @@ int main(int argc,const char** argv){@autoreleasepool {
   check([c.preferences[@"hiddenIcons"][@"stop"] boolValue],"persisted hidden icon");
   check([c.preferences[@"language"] isEqual:@"en"]&&[c.preferences[@"left"] boolValue],"persisted language and handedness");
   check([c.preferences[@"scale"] doubleValue]==1.25&&[c.preferences[@"opacity"] doubleValue]==.65,"persisted size and opacity");
+  check([c.preferences[@"joystickScale"] doubleValue]==1.75,"joystick size survives process restart");
   check([c.preferences[@"raceMode"] isEqual:@"manual"]&&[c.preferences[@"race"] intValue]==0,"persisted Human theme");
   check([c.preferences[@"bindings"][@"attack"] isEqual:@"Q"]&&[c.preferences[@"groups"][@"4"] boolValue],"persisted bindings and groups");
   check(![c.preferences[@"hiddenIcons"][@"group0"] boolValue]&&![c.preferences[@"hiddenIcons"][@"custom1"] boolValue],"added reserve controls survive process restart");
@@ -85,9 +104,12 @@ int main(int argc,const char** argv){@autoreleasepool {
   c.preferences[@"positions"][@"attack"]=@[@.4,@.5];[c save];
   RFControls* second=[RFControls new];[second reload];
   check([second.preferences[@"positions"][@"attack"] isEqual:@[@.4,@.5]],"restored layout remains editable");
+  check(recomp::hle::nativeMouseSpeed.load()==1.5f&&[second.preferences[@"cameraDragSpeed"] isEqual:@0.5],"speeds survive reload");
   [second resetSettings];RFControls* third=[RFControls new];[third reload];
+  check(recomp::hle::nativeMouseSpeed.load()==1.f&&[third.preferences[@"cameraDragSpeed"] isEqual:@1],"reset speeds");
   check(!hud::requested.load(),"reset restores full HUD");
   check([third.preferences[@"popupAutoHide"] boolValue],"reset restores idle default");
+  check([third.preferences[@"joystickScale"] doubleValue]==1,"reset restores joystick size");
   check(!cameraFollowEnabled.load()&&![third.preferences[@"cameraFollow"] boolValue],"reset clears persisted follow intent");
   check(!third.collapsed&&recomp::hle::PhysicalMouseY(2,false)==2&&![third.preferences[@"showPerformance"] boolValue],"reset clears runtime options");
   check([third.preferences[@"positions"] count]==0&&[third.preferences[@"hiddenIcons"] count]==13&&[third.preferences[@"keyModifiers"] count]==0&&[third.preferences[@"bindings"] count]==0,"reset persists cleared layout");

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string_view>
 #include <vector>
 namespace refrozen::ios {
@@ -15,6 +16,15 @@ inline bool controlVisible(bool collapsed,bool editing,bool groupVisible,bool hi
 inline bool touchSurfaceEnabled(bool keyboardConnected) {
   (void)keyboardConnected; // A keyboard changes icon visibility, not finger input.
   return true;
+}
+// Pinned TFT 1.26a EnableUserControl: 6F3B3880 calls 6F2FC0F0,
+// which writes CGameUI+0x1ac. HUD frames also exist during cinematics.
+// Observe only; never call guest code or alter the saved control preferences.
+template<class Read>
+bool guestUserControlEnabled(uint32_t gameUI,const Read& read) {
+  uint32_t enabled=0;
+  return gameUI&&gameUI<=UINT32_MAX-0x1af&&
+         read(gameUI+0x1ac,enabled)&&enabled!=0;
 }
 inline bool touchOverlayVisible(bool inMap,bool keyboardConnected) { (void)keyboardConnected;return inMap; }
 inline bool touchShortcutsVisible(bool overrideHardware,bool keyboard,bool mouse) { return overrideHardware||(!keyboard&&!mouse); }
@@ -28,6 +38,23 @@ inline Point placeSized(Point n,Rect r,double width,double height,bool mirrored)
   return {r.x+std::clamp(x*r.w,mx,std::max(mx,r.w-mx)),r.y+std::clamp(y*r.h,my,std::max(my,r.h-my))};
 }
 inline Point place(Point n,Rect r,double side,bool mirrored) {return placeSized(n,r,side,side,mirrored);}
+// Project onto the nearest legal center. Candidate edges from every obstacle
+// are considered together, avoiding iterative pushes that oscillate at corners.
+inline std::optional<Point> avoidReserved(Point desired,Rect safe,double width,double height,const std::vector<Rect>& obstacles,double gap=10){
+ if(!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0||width>safe.w||height>safe.h)return {};
+ const double left=safe.x+width/2,right=safe.x+safe.w-width/2,top=safe.y+height/2,bottom=safe.y+safe.h-height/2;
+ desired={std::clamp(std::isfinite(desired.x)?desired.x:left,left,right),std::clamp(std::isfinite(desired.y)?desired.y:top,top,bottom)};
+ std::vector<double> xs={desired.x,left,right},ys={desired.y,top,bottom};
+ for(auto r:obstacles){xs.push_back(std::clamp(r.x-gap-width/2,left,right));xs.push_back(std::clamp(r.x+r.w+gap+width/2,left,right));ys.push_back(std::clamp(r.y-gap-height/2,top,bottom));ys.push_back(std::clamp(r.y+r.h+gap+height/2,top,bottom));}
+ std::optional<Point> best;double distance=INFINITY;
+ for(double x:xs)for(double y:ys){
+  bool blocked=false;
+  for(auto r:obstacles)if(x+width/2>r.x-gap&&x-width/2<r.x+r.w+gap&&y+height/2>r.y-gap&&y-height/2<r.y+r.h+gap){blocked=true;break;}
+  const double d=(x-desired.x)*(x-desired.x)+(y-desired.y)*(y-desired.y);
+  if(!blocked&&d<distance){distance=d;best=Point{x,y};}
+ }
+ return best;
+}
 // Only chooses the mouse button for future surface taps; action key dispatch
 // remains independent, including immediate-use inventory items.
 inline bool commandModeAfterAction(bool current,std::string_view action,int group) {

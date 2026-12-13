@@ -24,7 +24,7 @@ constexpr uint32_t WM_MOUSEMOVE=0x200,WM_LBUTTONDOWN=0x201;
 std::vector<std::array<uint32_t,4>> calls;
 uint32_t CallGuest(Ctx& c,uint32_t proc,std::initializer_list<uint32_t> args){
  if(proc!=0x1234||args.size()!=4)abort();auto it=args.begin();std::array<uint32_t,4> values{};for(auto& v:values)v=*it++;
- calls.push_back(values);if(g_mouse_x!=2010||g_mouse_y!=1520)abort();c.eax=999;c.esp-=16;
+ calls.push_back(values);if(g_mouse_x!=10+int(values[3]&0xffff)||g_mouse_y!=20+int(values[3]>>16))abort();c.eax=999;c.esp-=16;
  if(throws)throw std::runtime_error("guest");return 0;
 }
 namespace hle {
@@ -35,7 +35,7 @@ void check(bool b,const char* why){if(!b){fprintf(stderr,"FAIL %s\n",why);exit(1
 int main(){using namespace recomp;
  Ctx c{};c.eax=123;c.esp=0x10000;
  hle::ClickNativeCommand(c,1,0x1234,2000,1500);
- check(calls==std::vector<std::array<uint32_t,4>>{{1,0x200,0,0x05dc07d0},{1,0x201,1,0x05dc07d0},{1,0x202,0,0x05dc07d0}},"original move down up and key state");
+ check(calls==std::vector<std::array<uint32_t,4>>{{1,0x200,0,0x05dc07d0},{1,0x201,1,0x05dc07d0},{1,0x202,0,0x05dc07d0},{1,0x200,0,0x00400020}},"original move down up and guest hover restored");
  check(c.eax==123&&c.esp==0x10000&&g_mouse_x==42&&g_mouse_y==84&&!g_key_down[1].load(),"all context and pointer/key state restored");
  calls.clear();thread.tid=4;hle::ClickNativeCommand(c,1,0x1234,2000,1500);check(calls.empty(),"foreign owner rejected");thread.tid=3;
  window.destroyed=true;hle::ClickNativeCommand(c,1,0x1234,2000,1500);check(calls.empty(),"destroyed window rejected");window.destroyed=false;
@@ -43,7 +43,7 @@ int main(){using namespace recomp;
  hle::ClickNativeCommand(c,1,0x1234,2360,1500);check(calls.empty(),"out of bounds rejected");
  g_key_down[1]=1;hle::ClickNativeCommand(c,1,0x1234,2000,1500);check(calls.empty(),"held physical button does not mix gestures");g_key_down[1]=0;
  calls.clear();hle::ClickNativeCommand(c,1,0x1234,2000,1500,3);
- check(calls==std::vector<std::array<uint32_t,4>>{{1,0x200,0,0x05dc07d0},{1,0x204,2,0x05dc07d0},{1,0x205,0,0x05dc07d0}},"right command has original Win32 messages and MK_RBUTTON");
+ check(calls==std::vector<std::array<uint32_t,4>>{{1,0x200,0,0x05dc07d0},{1,0x204,2,0x05dc07d0},{1,0x205,0,0x05dc07d0},{1,0x200,0,0x00400020}},"right command has original Win32 messages and MK_RBUTTON");
  check(!g_key_down[2].load()&&c.eax==123&&g_mouse_x==42,"right command restores state");
  calls.clear();hle::ClickNativeCommand(c,1,0x1234,2000,1500,2);check(calls.empty(),"invalid command button rejected");
  g_key_down[2]=1;hle::ClickNativeCommand(c,1,0x1234,2000,1500,3);check(calls.empty(),"held physical right button rejected");g_key_down[2]=0;

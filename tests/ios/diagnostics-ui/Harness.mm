@@ -16,6 +16,8 @@
   RFStartDiagnostics(support);
   if(crash){
     RFDiagnosticPhase("game-running");
+    // Exercise a repeated entry in the same process without rotating its logs.
+    RFStartDiagnostics(support);
     NSURL* reports=[support URLByAppendingPathComponent:@"refrozen/crashes" isDirectory:YES];
     [NSFileManager.defaultManager createDirectoryAtURL:reports withIntermediateDirectories:YES attributes:nil error:nil];
     [@"native-runtime-fault-stack" writeToURL:[reports URLByAppendingPathComponent:@"crash-123-456.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
@@ -33,8 +35,8 @@
   std::map<std::string,std::string> hashes;
   RFGameImportController* ui=[[RFGameImportController alloc]initWithDocuments:documents support:support hashes:hashes reason:@"Synthetic diagnostics test" verified:NO];
   self.window=[[UIWindow alloc]initWithFrame:UIScreen.mainScreen.bounds];self.window.rootViewController=ui;[self.window makeKeyAndVisible];
-  [ui showPage:1];[ui.view layoutIfNeeded];
-  UIScrollView* scroll=(UIScrollView*)ui.resourcesPage.subviews.firstObject;
+  [ui showPage:5];[ui.view layoutIfNeeded];
+  UIScrollView* scroll=(UIScrollView*)ui.informationPages[@5].subviews.firstObject;
   [scroll scrollRectToVisible:[ui.diagnostics convertRect:ui.diagnostics.bounds toView:scroll] animated:NO];
   [ui.diagnostics sendActionsForControlEvents:UIControlEventTouchUpInside];
   __block unsigned ticks=0;
@@ -50,10 +52,15 @@
     BOOL safe=![text containsString:@"private-registry-fixture"]&&![text containsString:@"excluded-unrelated-report"];
     BOOL reports=[text containsString:@"native-runtime-fault-stack"];
     BOOL phases=[text containsString:@"game-running"]&&[text containsString:@"launcher"];
+    BOOL entries=[text containsString:@"diagnostics-entry: invocation=2"]&&
+      [text containsString:@"previous-phase=game-running"]&&
+      [text containsString:@"diagnostics-image: uuid="]&&
+      [text containsString:@"diagnostics-frame: index=0"]&&
+      [text containsString:@"\"entry_invocations\" : 2"];
     BOOL anchor=share.popoverPresentationController.sourceView==ui.diagnostics;
     NSString* title=ui.diagnostics.configuration.title;
     BOOL localized=[title isEqualToString:L(@"导出诊断日志",@"Export diagnostic logs")];
-    NSDictionary* result=@{@"runtime_reports":@(reports),@"sheet":@(sheet),@"anchor":@(anchor),@"previous_session":@(previous),@"private_excluded":@(safe),@"phases":@(phases),@"localized":@(localized),@"export_bytes":@(text.length),@"run":run};
+    NSDictionary* result=@{@"native_entries":@(entries),@"runtime_reports":@(reports),@"sheet":@(sheet),@"anchor":@(anchor),@"previous_session":@(previous),@"private_excluded":@(safe),@"phases":@(phases),@"localized":@(localized),@"export_bytes":@(text.length),@"run":run};
     [[NSJSONSerialization dataWithJSONObject:result options:NSJSONWritingPrettyPrinted error:nil]writeToURL:[documents URLByAppendingPathComponent:[run stringByAppendingString:@"-result.json"]] atomically:YES];
     UIGraphicsImageRenderer* renderer=[[UIGraphicsImageRenderer alloc]initWithBounds:ui.view.bounds];
     UIImage* image=[renderer imageWithActions:^(UIGraphicsImageRendererContext* context){(void)context;[self.window drawViewHierarchyInRect:ui.view.bounds afterScreenUpdates:YES];}];

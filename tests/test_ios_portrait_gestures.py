@@ -26,6 +26,7 @@ fixture=r'''
 #include "HudPresentation.h"
 #include "CommandPopup.h"
 #include "CommandGestureModel.h"
+#include "SkillGesturePreferences.h"
 #include <map>
 using namespace refrozen::ios;
 using RFPoint=refrozen::ios::Point;
@@ -95,6 +96,7 @@ std::vector<Output> trace;unsigned saves=0;
 - (std::optional<unsigned>)portraitAt:(CGPoint)p;
 - (void)movePortrait:(unsigned)slot point:(CGPoint)p frame:(popup::Rect)frame save:(BOOL)save;
 - (void)syncPortraits;
+- (void)suspendHeroMovement;
 - (void)save;
 - (CGRect)safeRect;
 - (BOOL)minimapAt:(CGPoint)p;
@@ -105,6 +107,7 @@ std::vector<Output> trace;unsigned saves=0;
 - (void)outputs:(const std::vector<Output>&)outputs;
 @end
 @implementation RFControls
+- (void)suspendHeroMovement {}
 - (void)save {++saves;[self syncPortraits];}
 - (CGRect)safeRect{return CGRectMake(10,0,780,600);}
 - (BOOL)minimapAt:(CGPoint)p{return hud::inside(hud::current().mapDestination,{p.x/800,p.y/600});}

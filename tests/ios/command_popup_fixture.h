@@ -48,6 +48,10 @@ inline void popupFixture(std::map<uint32_t,uint32_t>& m){
  // words hold RTTI, ability, primary/secondary orders and their flags.
  auto data=0x50000+(row*4+col)*0x700;m[p+0x190]=data;
  m[data]=0x6F93C8A4;m[data+4]=0;m[data+8]=0xD0012+row*4+col;
+ m[data+0x28]=0;
+ const char title[]="Train Peasant";
+ for(unsigned i=0;i<sizeof(title);i+=4){uint32_t word=0;for(unsigned j=0;j<4&&i+j<sizeof(title);++j)word|=uint32_t(uint8_t(title[i+j]))<<(j*8);m[data+0x2c+i]=word;}
+ m[data+0x58c]=75;m[data+0x590]=20;m[data+0x594]=0;m[data+0x598]=1;
  m[data+12]=0xD0142;m[data+16]=6;m[data+20]=0;
  }}
 }

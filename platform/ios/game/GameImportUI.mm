@@ -10,6 +10,8 @@
 #include "LauncherUpload.h"
 #include "LanSettingsPanel.h"
 #include "Diagnostics.h"
+#include "GestureHelpView.h"
+#include "GraphicsPreferences.h"
 #include <ifaddrs.h>
 #include <arpa/inet.h>
 
@@ -47,6 +49,8 @@ NSString* ImportFailure(const refrozen::ios::GameTransactionResult& r){
 @property(nonatomic,strong) UIButton* recover;
 @property(nonatomic,strong) UIButton* zip;
 @property(nonatomic,strong) UIButton* mapsImport;
+@property(nonatomic,strong) UIButton* campaignsImport;
+@property(nonatomic) BOOL choosingCampaigns;
 @property(nonatomic,strong) UIButton* diagnostics;
 @property(nonatomic,strong) NSURL* support;
 @property(nonatomic) BOOL choosingMaps;
@@ -59,14 +63,24 @@ NSString* ImportFailure(const refrozen::ios::GameTransactionResult& r){
 @property(nonatomic,strong) UIView* homePage;
 @property(nonatomic,strong) NSMutableDictionary<NSNumber*,UIView*>* informationPages;
 @property(nonatomic,strong) UIView* resourcesPage;
+@property(nonatomic,strong) RFGestureHelpView* gestureHelp;
+@property(nonatomic,strong) UIView* importHelp;
+@property(nonatomic,strong) UISegmentedControl* helpTabs;
 @property(nonatomic,strong) UIButton* homePrimary;
 @property(nonatomic,strong) NSArray<UIButton*>* navigation;
+@property(nonatomic,strong) NSArray<UIButton*>* resolutionChoices;
+@property(nonatomic,strong) UIButton* resolutionApply;
+@property(nonatomic) NSInteger resolutionSelection;
 @property(nonatomic) NSInteger currentPage;
 - (void)showPage:(NSInteger)page;
 - (void)refreshHome;
 - (UIView*)makeResourcesPage;
 @property(nonatomic,strong) NSTimer* timer;
 @property(nonatomic,strong) NSFileCoordinator* activeCoordinator;
+@property(nonatomic,strong) NSArray<UIStackView*>* resourceChoiceRows;
+@property(nonatomic,strong) NSArray<NSLayoutConstraint*>* resourceCardHeights;
+@property(nonatomic) CGSize resourceLayoutSize;
+@property(nonatomic) BOOL resourceRoomy;
 @property(nonatomic) BOOL busy;
 @property(nonatomic) BOOL accepted;
 @property(nonatomic) BOOL activeDataVerified;
@@ -75,6 +89,7 @@ NSString* ImportFailure(const refrozen::ios::GameTransactionResult& r){
 - (instancetype)initWithDocuments:(NSURL*)documents support:(NSURL*)support hashes:(const std::map<std::string,std::string>&)hashes reason:(NSString*)reason verified:(BOOL)verified;
 @end
 @implementation RFGameImportController
+- (BOOL)prefersStatusBarHidden { return YES; }
 - (instancetype)initWithDocuments:(NSURL*)documents support:(NSURL*)support hashes:(const std::map<std::string,std::string>&)hashes reason:(NSString*)reason verified:(BOOL)verified {
   if((self=[super initWithNibName:nil bundle:nil])){
     _documents=documents;_support=support;_staging=[support URLByAppendingPathComponent:@"GameImports" isDirectory:YES];
@@ -92,12 +107,20 @@ NSString* ImportFailure(const refrozen::ios::GameTransactionResult& r){
 #include "LauncherPages.inc"
 - (UIView*)makeResourcesPage {
   UIView* page=[UIView new];page.backgroundColor=[UIColor colorWithRed:.025 green:.055 blue:.09 alpha:.94];page.layer.cornerRadius=16;
-  const BOOL compact=UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPhone;
+  const BOOL compact=YES; // First layout adapts to the actual page, including Duo and resized windows.
   UIScrollView* scroll=[UIScrollView new];scroll.translatesAutoresizingMaskIntoConstraints=NO;[page addSubview:scroll];
   UIStackView* stack=[UIStackView new];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=compact?10:18;stack.tag=800;stack.translatesAutoresizingMaskIntoConstraints=NO;[scroll addSubview:stack];
-  UILabel* title=[UILabel new];title.text=L(@"资源管理",@"Resource management");title.font=[UIFont fontWithName:@"Palatino-Bold" size:30]?:[UIFont boldSystemFontOfSize:30];title.textColor=[UIColor colorWithRed:.94 green:.87 blue:.66 alpha:1];[stack addArrangedSubview:title];
+  UILabel* title=[UILabel new];title.text=L(@"资源管理",@"Resource management");title.font=[UIFont fontWithName:@"Palatino-Bold" size:30]?:[UIFont boldSystemFontOfSize:30];title.textColor=[UIColor colorWithRed:.94 green:.87 blue:.66 alpha:1];UIStackView* header=[[UIStackView alloc] initWithArrangedSubviews:@[title]];header.axis=UILayoutConstraintAxisHorizontal;header.spacing=12;
+  UIButton* help=[UIButton buttonWithType:UIButtonTypeSystem];[help setImage:[UIImage systemImageNamed:@"questionmark.circle"] forState:UIControlStateNormal];help.tintColor=title.textColor;help.accessibilityLabel=L(@"资源导入帮助",@"Resource import help");help.accessibilityIdentifier=@"launcher.resources.help";[help addTarget:self action:@selector(showImportHelp) forControlEvents:UIControlEventTouchUpInside];
+  [header addArrangedSubview:help];[help.widthAnchor constraintEqualToConstant:44].active=YES;[help.heightAnchor constraintEqualToConstant:44].active=YES;[stack addArrangedSubview:header];
   self.detail=[UILabel new];self.detail.numberOfLines=0;self.detail.font=[UIFont systemFontOfSize:18];self.detail.textColor=UIColor.whiteColor;
-  self.detail.text=[NSString stringWithFormat:@"%@\n\n%@",(self.activeDataVerified?L(@"游戏已就绪",@"READY TO PLAY"):self.initialReason),L(@"选择完整的 TFT 1.26a 文件夹。核心文件须与此 App 匹配；Maps 中的 w3m/w3x 地图会一同导入。旧数据及存档会保留。",@"Choose the complete TFT 1.26a folder matching this App. Maps in w3m/w3x format are included. Previous data and saves are retained.")];if(compact){title.font=[UIFont fontWithName:@"Palatino-Bold" size:24];self.detail.font=[UIFont systemFontOfSize:14];self.detail.text=self.activeDataVerified?L(@"游戏已就绪。可开始游戏，或导入另一份完整副本。",@"Ready to play. Start the game or import another complete copy."):L(@"导入与此 App 匹配的完整 TFT 1.26a 文件夹或 ZIP。原有数据及存档会保留。",@"Import your matching TFT 1.26a folder or ZIP. Existing data and saves are retained.");}[stack addArrangedSubview:self.detail];
+  NSString* status=self.activeDataVerified?L(@"游戏已就绪",@"Ready to play"):self.initialReason;
+  self.detail.text=status.length?status:L(@"请选择导入方式",@"Choose an import method");
+  if(compact){
+    title.font=[UIFont fontWithName:@"Palatino-Bold" size:24];
+    self.detail.font=[UIFont systemFontOfSize:14];
+  }
+  [stack addArrangedSubview:self.detail];
   self.progressText=[UILabel new];self.progressText.numberOfLines=0;self.progressText.textColor=UIColor.lightGrayColor;self.progressText.font=[UIFont monospacedDigitSystemFontOfSize:16 weight:UIFontWeightRegular];[stack addArrangedSubview:self.progressText];
   self.choose=[self button:L(@"选择游戏文件夹",@"Choose game folder") action:@selector(chooseFolder)];
   self.zip=[self button:L(@"导入 ZIP 压缩包",@"Import ZIP archive") action:@selector(chooseZip)];
@@ -109,24 +132,45 @@ NSString* ImportFailure(const refrozen::ios::GameTransactionResult& r){
   self.start.configuration=[self.start.configuration copy];
   UIButtonConfiguration* launch=self.start.configuration;launch.title=L(@"开始游戏",@"ENTER THE GAME");launch.subtitle=L(@"已校验的数据 · 本机离线运行",@"Verified data · local offline play");launch.image=[UIImage systemImageNamed:@"play.fill"];launch.imagePadding=14;launch.baseBackgroundColor=[UIColor colorWithRed:.40 green:.30 blue:.14 alpha:.96];launch.contentInsets=NSDirectionalEdgeInsetsMake(compact?10:18,20,compact?10:18,20);self.start.configuration=launch;
   self.start.configurationUpdateHandler=^(UIButton* button){UIButtonConfiguration* config=button.configuration;UIColor* color=button.enabled?[UIColor colorWithRed:.98 green:.90 blue:.68 alpha:1]:[UIColor colorWithRed:.75 green:.78 blue:.81 alpha:1];config.attributedTitle=[[NSAttributedString alloc] initWithString:button.enabled?L(@"开始游戏",@"ENTER THE GAME"):L(@"请先导入游戏",@"IMPORT GAME TO BEGIN") attributes:@{NSForegroundColorAttributeName:color,NSFontAttributeName:[UIFont boldSystemFontOfSize:19]}];config.attributedSubtitle=[[NSAttributedString alloc] initWithString:button.enabled?L(@"已校验的数据 · 本机离线运行",@"Verified data · local offline play"):L(@"需要与此 App 匹配的 TFT 1.26a",@"TFT 1.26a matching this App is required") attributes:@{NSForegroundColorAttributeName:color,NSFontAttributeName:[UIFont systemFontOfSize:13]}];button.configuration=config;};
-  [stack addArrangedSubview:self.start];
+  // The primary launch action lives on Home; keep its state for import validation.
+  self.start.hidden=YES;[stack addArrangedSubview:self.start];
   NSArray* choices=@[self.choose,self.zip,self.network,self.inbox];NSArray* symbols=@[@"folder",@"doc.zipper",@"wifi",@"externaldrive"];
   NSArray* subtitles=@[L(@"iCloud · 外置磁盘 · SMB",@"iCloud · external drive · SMB"),L(@"完整 TFT 1.26a 副本",@"Complete TFT 1.26a copy"),L(@"同一 Wi-Fi · 浏览器上传",@"Same Wi-Fi · browser upload"),L(@"USB 文件共享 · 本机文件",@"USB file sharing · local files")];
   for(NSUInteger i=0;i<choices.count;i++){UIButton* b=choices[i];UIButtonConfiguration* c=b.configuration;c.image=[UIImage systemImageNamed:symbols[i]];c.imagePlacement=NSDirectionalRectEdgeTop;c.imagePadding=10;c.subtitle=subtitles[i];c.titleAlignment=UIButtonConfigurationTitleAlignmentCenter;c.contentInsets=NSDirectionalEdgeInsetsMake(compact?10:16,8,compact?10:16,8);if(compact){c.titleTextAttributesTransformer=^NSDictionary*(NSDictionary* incoming){NSMutableDictionary* attributes=[incoming mutableCopy];attributes[NSFontAttributeName]=[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];return attributes;};c.subtitle=nil;}b.configuration=c;}
-  for(NSUInteger i=0;i<choices.count;i+=compact?4:2){UIStackView* row=[[UIStackView alloc] initWithArrangedSubviews:compact?choices:@[choices[i],choices[i+1]]];row.axis=UILayoutConstraintAxisHorizontal;row.spacing=12;row.distribution=UIStackViewDistributionFillEqually;[stack addArrangedSubview:row];}
+  NSMutableArray* choiceRows=[NSMutableArray new];
+  for(NSUInteger i=0;i<2;i++){UIStackView* row=[UIStackView new];row.axis=UILayoutConstraintAxisHorizontal;row.spacing=12;row.distribution=UIStackViewDistributionFillEqually;[stack addArrangedSubview:row];[choiceRows addObject:row];}
+  self.resourceChoiceRows=choiceRows;
+  for(UIButton* choice in choices)[choiceRows[0] addArrangedSubview:choice];
+  [choiceRows[1] setHidden:YES];
   self.mapsImport=[self button:L(@"导入地图 / 地图 ZIP",@"Import map / map ZIP") action:@selector(chooseMaps)];self.mapsImport.accessibilityIdentifier=@"launcher.import.maps";
-  UIButtonConfiguration* mapsConfig=self.mapsImport.configuration;mapsConfig.image=[UIImage systemImageNamed:@"map.fill"];mapsConfig.imagePadding=12;mapsConfig.subtitle=L(@"w3m · w3x · ZIP；保留已有地图与存档",@"w3m · w3x · ZIP; existing maps and saves retained");self.mapsImport.configuration=mapsConfig;self.mapsImport.enabled=self.start.enabled;[stack addArrangedSubview:self.mapsImport];
-  UIButton* lan=[self button:L(@"局域网连接设置",@"LAN connection settings") action:@selector(showLanSettings)];lan.tag=940;lan.accessibilityIdentifier=@"launcher.lan";[stack addArrangedSubview:lan];
-  self.diagnostics=[self button:L(@"导出诊断日志",@"Export diagnostic logs") action:@selector(exportDiagnostics)];
-  self.diagnostics.accessibilityIdentifier=@"launcher.export.diagnostics";
-  [stack addArrangedSubview:self.diagnostics];
-  UILabel* logHelp=[UILabel new];logHelp.numberOfLines=0;logHelp.textColor=UIColor.lightGrayColor;logHelp.font=[UIFont systemFontOfSize:compact?13:15];
-  logHelp.text=L(@"遇到闪退后重新打开启动器，在这里导出最近三次启动的诊断记录。包含鼠标操作和游戏错误；高频日志会轮换，导出中标明截断范围。可存入“文件”或分享。系统崩溃报告的获取方式见操作帮助。",@"After a crash, reopen the launcher and export the last three sessions here. Includes mouse actions and game errors. High-volume output rotates with truncation markers. Save to Files or share. See Help for system crash reports.");[stack addArrangedSubview:logHelp];
-  [stack addArrangedSubview:self.recover];[stack addArrangedSubview:self.cancel];
+  UIButtonConfiguration* mapsConfig=self.mapsImport.configuration;mapsConfig.image=[UIImage systemImageNamed:@"map.fill"];mapsConfig.imagePadding=12;mapsConfig.subtitle=L(@"w3m · w3x · ZIP；保留已有地图与存档",@"w3m · w3x · ZIP; existing maps and saves retained");self.mapsImport.configuration=mapsConfig;self.mapsImport.enabled=YES;
+  self.campaignsImport=[self button:L(@"导入自定义战役 / 战役 ZIP",@"Import custom campaign / campaign ZIP") action:@selector(chooseCampaigns)];
+  self.campaignsImport.accessibilityIdentifier=@"launcher.import.campaigns";
+  self.campaignsImport.enabled=YES;
+  NSArray* utilityRows=@[@[self.mapsImport,self.campaignsImport]];
+  NSArray* headings=@[L(@"地图与战役",@"Maps & campaigns")];
+  for(NSUInteger i=0;i<utilityRows.count;i++){
+    UILabel* heading=[self copyLabel:headings[i] heading:YES];heading.font=[UIFont boldSystemFontOfSize:compact?16:20];
+    [stack addArrangedSubview:heading];
+    UIStackView* row=[[UIStackView alloc] initWithArrangedSubviews:utilityRows[i]];
+    row.axis=UILayoutConstraintAxisHorizontal;row.spacing=12;row.distribution=UIStackViewDistributionFillEqually;
+    [stack addArrangedSubview:row];
+  }
+  UIButtonConfiguration* campaignConfig=self.campaignsImport.configuration;
+  campaignConfig.image=[UIImage systemImageNamed:@"book.closed.fill"];campaignConfig.imagePadding=12;
+  campaignConfig.subtitle=@"w3n · ZIP";self.campaignsImport.configuration=campaignConfig;
+  UIStackView* recoveryRow=[[UIStackView alloc] initWithArrangedSubviews:@[self.recover,self.cancel]];
+  recoveryRow.axis=UILayoutConstraintAxisHorizontal;recoveryRow.spacing=12;recoveryRow.distribution=UIStackViewDistributionFillEqually;
+  [stack addArrangedSubview:recoveryRow];
   for(UIButton* b in @[self.choose,self.zip,self.network,self.inbox,self.recover,self.start]){b.layer.borderWidth=1;b.layer.borderColor=[UIColor colorWithRed:.53 green:.47 blue:.30 alpha:.65].CGColor;b.layer.cornerRadius=10;b.clipsToBounds=YES;}
 
+  NSMutableArray* heights=[NSMutableArray new];
+  for(UIButton* card in @[self.choose,self.zip,self.network,self.inbox,self.mapsImport,self.campaignsImport]){
+    NSLayoutConstraint* height=[card.heightAnchor constraintGreaterThanOrEqualToConstant:44];height.active=YES;[heights addObject:height];
+  }
+  self.resourceCardHeights=heights;
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(stopUpload) name:UIApplicationDidEnterBackgroundNotification object:nil];
-  NSLayoutConstraint* preferredWidth=[stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor multiplier:compact?.98:.9];preferredWidth.priority=UILayoutPriorityDefaultHigh;
+  NSLayoutConstraint* preferredWidth=[stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor multiplier:.98];preferredWidth.priority=UILayoutPriorityDefaultHigh;
   [NSLayoutConstraint activateConstraints:@[
     [scroll.leadingAnchor constraintEqualToAnchor:page.safeAreaLayoutGuide.leadingAnchor constant:24],
     [scroll.trailingAnchor constraintEqualToAnchor:page.safeAreaLayoutGuide.trailingAnchor constant:-24],
@@ -137,9 +181,37 @@ NSString* ImportFailure(const refrozen::ios::GameTransactionResult& r){
     [stack.centerXAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.centerXAnchor],
     [stack.widthAnchor constraintLessThanOrEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-24],
     preferredWidth,
-    [stack.widthAnchor constraintLessThanOrEqualToConstant:compact?1200:920]
+    [stack.widthAnchor constraintLessThanOrEqualToConstant:2400]
   ]];
   return page;
+}
+// Adapt to available page space rather than the phone/tablet marketing name.
+- (void)viewDidLayoutSubviews {
+  [super viewDidLayoutSubviews];
+  if(self.currentPage!=1||!self.resourcesPage.window)return;
+  CGSize size=self.resourcesPage.bounds.size;
+  if(size.width<=0||size.height<=0||CGSizeEqualToSize(size,self.resourceLayoutSize))return;
+  self.resourceLayoutSize=size;
+  BOOL roomy=size.height>=500&&size.width/size.height<2.05;
+  self.resourceRoomy=roomy;
+  UIStackView* stack=(UIStackView*)[self.resourcesPage viewWithTag:800];stack.spacing=roomy?18:10;
+  NSArray* choices=@[self.choose,self.zip,self.network,self.inbox];
+  for(UIStackView* row in self.resourceChoiceRows){for(UIView* card in row.arrangedSubviews){[row removeArrangedSubview:card];[card removeFromSuperview];}}
+  for(NSUInteger i=0;i<choices.count;i++)[self.resourceChoiceRows[roomy?i/2:0] addArrangedSubview:choices[i]];
+  self.resourceChoiceRows[1].hidden=!roomy;
+  NSArray* subtitles=@[L(@"iCloud · 外置磁盘 · SMB",@"iCloud · external drive · SMB"),L(@"完整 TFT 1.26a 副本",@"Complete TFT 1.26a copy"),L(@"同一 Wi-Fi · 浏览器上传",@"Same Wi-Fi · browser upload"),L(@"USB 文件共享 · 本机文件",@"USB file sharing · local files")];
+  for(NSUInteger i=0;i<choices.count;i++){
+    UIButton* card=choices[i];UIButtonConfiguration* config=card.configuration;
+    config.subtitle=roomy?subtitles[i]:nil;
+    config.preferredSymbolConfigurationForImage=[UIImageSymbolConfiguration configurationWithPointSize:roomy?28:20 weight:UIImageSymbolWeightRegular];
+    config.contentInsets=NSDirectionalEdgeInsetsMake(roomy?20:10,12,roomy?20:10,12);
+    config.titleTextAttributesTransformer=^NSDictionary*(NSDictionary* incoming){NSMutableDictionary* attributes=[incoming mutableCopy];attributes[NSFontAttributeName]=[UIFont systemFontOfSize:roomy?20:14 weight:UIFontWeightSemibold];return attributes;};card.configuration=config;
+  }
+  // Three equal card rows occupy the generous height; text may grow beyond
+  // these minimums and remains scrollable with larger accessibility fonts.
+  CGFloat height=roomy?MAX(96,(size.height-250)/3):44;
+  for(NSLayoutConstraint* constraint in self.resourceCardHeights)constraint.constant=height;
+  self.detail.font=[UIFont systemFontOfSize:roomy?18:14];
 }
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations{return UIInterfaceOrientationMaskLandscape;}
 - (void)exportDiagnostics {
@@ -160,16 +232,16 @@ NSString* ImportFailure(const refrozen::ios::GameTransactionResult& r){
   }});
 }
 - (void)chooseFolder {
-  if(self.busy)return;self.choosingMaps=NO;[self stopUpload];
+  if(self.busy)return;self.choosingMaps=NO;self.choosingCampaigns=NO;[self stopUpload];
   UIDocumentPickerViewController* picker=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder] asCopy:NO];
   picker.delegate=self;picker.allowsMultipleSelection=NO;[self presentViewController:picker animated:YES completion:nil];
 }
 - (void)documentPicker:(UIDocumentPickerViewController*)controller didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls {
   (void)controller;if(urls.count!=1)return;
-  BOOL maps=self.choosingMaps;self.choosingMaps=NO;
-  if(maps)[self importMaps:urls.firstObject];else [self importFolder:urls.firstObject];
+  BOOL maps=self.choosingMaps,campaigns=self.choosingCampaigns;self.choosingMaps=NO;self.choosingCampaigns=NO;
+  if(maps||campaigns)[self importMaps:urls.firstObject campaigns:campaigns];else [self importFolder:urls.firstObject];
 }
-- (void)documentPickerWasCancelled:(UIDocumentPickerViewController*)controller {(void)controller;self.choosingMaps=NO;}
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController*)controller {(void)controller;self.choosingMaps=NO;self.choosingCampaigns=NO;}
 - (void)recoverFolder {
   if(self.busy)return;
   NSError* error=nil;NSArray<NSURL*>* folders=RFImportRecoveryFolders(self.staging,&error);
@@ -214,21 +286,26 @@ NSString* ImportFailure(const refrozen::ios::GameTransactionResult& r){
 - (void)showLanSettings {if(!self.busy)[self presentViewController:[RFLanSettingsController new] animated:YES completion:nil];}
 - (void)startGame {if(!self.busy&&self.start.enabled){if(!RFApplyLanPeers(NSUserDefaults.standardUserDefaults)){self.progressText.text=L(@"无法应用局域网设置，请重试。",@"Unable to apply LAN settings. Please retry.");return;}[self stopUpload];self.accepted=YES;}}
 - (void)chooseZip {
-  if(self.busy)return;self.choosingMaps=NO;[self stopUpload];
+  if(self.busy)return;self.choosingMaps=NO;self.choosingCampaigns=NO;[self stopUpload];
   UIDocumentPickerViewController* picker=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeZIP] asCopy:NO];picker.delegate=self;[self presentViewController:picker animated:YES completion:nil];
 }
 - (void)chooseMaps {
-  if(self.busy||!self.start.enabled)return;[self stopUpload];self.choosingMaps=YES;
+  if(self.busy)return;if(!self.start.enabled){self.progressText.text=L(@"请先导入游戏资源，再导入地图或战役。",@"Import game resources before adding maps or campaigns.");return;}[self stopUpload];self.choosingMaps=YES;self.choosingCampaigns=NO;
   // Warcraft map UTIs are not registered by all providers. Data also permits
   // external-drive/SMB maps; the importer enforces extensions and MPQ envelopes.
   UIDocumentPickerViewController* picker=[[UIDocumentPickerViewController alloc]initForOpeningContentTypes:@[UTTypeData,UTTypeZIP] asCopy:NO];picker.delegate=self;picker.allowsMultipleSelection=NO;[self presentViewController:picker animated:YES completion:nil];
 }
-- (void)importMaps:(NSURL*)source {
-  if(self.busy||!self.start.enabled)return;[self stopUpload];
+- (void)chooseCampaigns {
+  if(self.busy)return;if(!self.start.enabled){self.progressText.text=L(@"请先导入游戏资源，再导入地图或战役。",@"Import game resources before adding maps or campaigns.");return;}[self stopUpload];self.choosingMaps=NO;self.choosingCampaigns=YES;
+  UIDocumentPickerViewController* picker=[[UIDocumentPickerViewController alloc]initForOpeningContentTypes:@[UTTypeData,UTTypeZIP] asCopy:NO];picker.delegate=self;picker.allowsMultipleSelection=NO;[self presentViewController:picker animated:YES completion:nil];
+}
+- (void)importMaps:(NSURL*)source campaigns:(BOOL)campaigns {
+  if(self.busy)return;if(!self.start.enabled){self.progressText.text=L(@"请先导入游戏资源，再导入地图或战役。",@"Import game resources before adding maps or campaigns.");return;}[self stopUpload];
   NSError* setupError=nil;if(![NSFileManager.defaultManager createDirectoryAtURL:self.staging withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:&setupError]){self.progressText.text=L(@"无法创建地图导入目录，请检查可用空间。",@"Cannot create map staging folder. Check free space.");return;}
-  self.busy=YES;self.start.enabled=NO;for(UIButton* b in @[self.choose,self.zip,self.mapsImport,self.network,self.inbox,self.recover])b.enabled=NO;self.cancel.hidden=NO;self.cancel.enabled=YES;[self refreshHome];
-  self.detail.text=L(@"正在导入地图。ZIP 仅提取 w3m / w3x；成功后在自定义游戏的 Download 文件夹中选择。",@"Importing maps. ZIP extracts only w3m / w3x files. After import, select them under Download in Custom Game.");
-  _work=std::make_shared<ImportWork>();auto work=_work;NSString* batch=[@"Import-" stringByAppendingString:NSUUID.UUID.UUIDString];
+  self.busy=YES;self.start.enabled=NO;for(UIButton* b in @[self.choose,self.zip,self.mapsImport,self.campaignsImport,self.network,self.inbox,self.recover])b.enabled=NO;self.cancel.hidden=NO;self.cancel.enabled=YES;[self refreshHome];
+  self.detail.text=campaigns?L(@"正在检查并导入自定义战役。ZIP 仅提取 w3n。",@"Checking and importing custom campaigns. ZIP extracts only w3n files."):L(@"正在导入地图。将自动检查地图格式。ZIP 仅提取 w3m / w3x；成功后在自定义游戏的 Download 文件夹中选择。",@"Checking map formats. ZIP extracts only w3m / w3x files. After import, select them under Download in Custom Game.");
+  _work=std::make_shared<ImportWork>();auto work=_work;
+  NSString* batch=[@"Import-" stringByAppendingString:NSUUID.UUID.UUIDString];
   NSFileCoordinator* coordinator=[[NSFileCoordinator alloc]initWithFilePresenter:nil];self.activeCoordinator=coordinator;
   self.timer=[NSTimer scheduledTimerWithTimeInterval:.25 repeats:YES block:^(__unused NSTimer* timer){self.progressText.text=[NSString stringWithFormat:L(@"已处理 %.1f MiB",@"Processed %.1f MiB"),work->copied.load()/1048576.];}];
   __block UIBackgroundTaskIdentifier background=UIBackgroundTaskInvalid;
@@ -237,21 +314,44 @@ NSString* ImportFailure(const refrozen::ios::GameTransactionResult& r){
     BOOL scoped=[source startAccessingSecurityScopedResource];__block refrozen::ios::StandaloneMapsResult result;__block BOOL ran=NO;NSError* accessError=nil;
     [coordinator coordinateReadingItemAtURL:source options:NSFileCoordinatorReadingWithoutChanges error:&accessError byAccessor:^(NSURL* readable){ran=YES;
       NSURL* game=[self.documents URLByAppendingPathComponent:@"Game" isDirectory:YES];
-      result=refrozen::ios::ImportStandaloneMaps(readable.fileSystemRepresentation,self.staging.fileSystemRepresentation,game.fileSystemRepresentation,batch.UTF8String,UINT64_C(1024)*1024*1024,[work](uint64_t bytes){work->copied.store(bytes);return !work->cancel.load();});
+      result=refrozen::ios::ImportStandaloneMaps(readable.fileSystemRepresentation,self.staging.fileSystemRepresentation,game.fileSystemRepresentation,batch.UTF8String,UINT64_C(2)*1024*1024*1024,[work](uint64_t bytes){work->copied.store(bytes);return !work->cancel.load();},campaigns);
     }];if(scoped)[source stopAccessingSecurityScopedResource];
     // SDL_main presents the launcher inside a nested main run loop. Match the
     // game-resource importer: dispatch-main work cannot drain until it returns.
     CFRunLoopPerformBlock(CFRunLoopGetMain(),kCFRunLoopDefaultMode,^{
       if(background!=UIBackgroundTaskInvalid){[UIApplication.sharedApplication endBackgroundTask:background];background=UIBackgroundTaskInvalid;}
       [self.timer invalidate];self.timer=nil;self.activeCoordinator=nil;self.busy=NO;self.start.enabled=YES;
-      for(UIButton* b in @[self.choose,self.zip,self.mapsImport,self.network,self.inbox,self.recover])b.enabled=YES;self.cancel.hidden=YES;self.cancel.enabled=NO;
+      for(UIButton* b in @[self.choose,self.zip,self.mapsImport,self.campaignsImport,self.network,self.inbox,self.recover])b.enabled=YES;self.cancel.hidden=YES;self.cancel.enabled=NO;
       if(ran&&result){
         NSMutableArray* files=[NSMutableArray array];for(const auto& map:result.files)[files addObject:@{@"path":@(map.path.c_str()),@"sha256":@(map.sha256.c_str())}];
-        NSData* receipt=[NSJSONSerialization dataWithJSONObject:@{@"batch":batch,@"maps":files,@"bytes":@(result.bytes),@"date":NSDate.date.description} options:NSJSONWritingPrettyPrinted error:nil];[receipt writeToURL:[self.staging URLByAppendingPathComponent:[batch stringByAppendingString:@".json"]] options:NSDataWritingAtomic error:nil];
-        self.detail.text=L(@"地图导入成功，原有游戏、地图与存档均已保留。地图是否兼容 1.26a 仍由游戏加载时判断。",@"Maps imported. Existing game data, maps and saves were retained. Compatibility with 1.26a is checked when the game loads the map.");
-        self.progressText.text=[NSString stringWithFormat:L(@"已导入 %lu 张地图。开始游戏 → 单人游戏 → 自定义游戏 → Download → %@",@"Imported %lu maps. Start game → Single Player → Custom Game → Download → %@"),(unsigned long)result.files.size(),batch];
-      }else{self.detail.text=L(@"地图导入未完成，原有地图与存档未更改。",@"Map import did not complete. Existing maps and saves are unchanged.");self.progressText.text=ran?@(result.error.c_str()):L(@"无法访问所选文件，请重新选择。",@"Cannot access the selected file. Choose it again.");}
-      fprintf(stderr,"ios-map-import: success=%d maps=%zu bytes=%llu error=%s\n",ran&&bool(result),result.files.size(),(unsigned long long)result.bytes,result.error.c_str());[self refreshHome];
+        NSData* receipt=[NSJSONSerialization dataWithJSONObject:@{@"batch":batch,@"maps":files,@"duplicates":@(result.duplicates),@"normalized":@(result.normalized),@"bytes":@(result.bytes),@"date":NSDate.date.description} options:NSJSONWritingPrettyPrinted error:nil];[receipt writeToURL:[self.staging URLByAppendingPathComponent:[batch stringByAppendingString:@".json"]] options:NSDataWritingAtomic error:nil];
+        self.detail.text=campaigns?L(@"战役导入成功。现有战役与存档已保留；实际兼容性以游戏加载结果为准。",@"Campaigns imported. Existing campaigns and saves were retained. Actual compatibility is verified when loading in game."):L(@"地图导入成功，原有游戏、地图与存档均已保留。实际兼容性以游戏加载结果为准。",@"Maps imported. Existing game data, maps and saves were retained. The game verifies actual compatibility when loading each map.");
+        NSString* counts=[NSString stringWithFormat:campaigns?L(@"新增 %lu 个战役，跳过 %lu 个重复文件。",@"Added %lu campaigns and skipped %lu duplicates."):L(@"新增 %lu 张，跳过 %lu 张重复地图。",@"Added %lu maps and skipped %lu duplicates."),(unsigned long)result.files.size(),(unsigned long)result.duplicates];
+        if(result.normalized){
+          counts=[counts stringByAppendingFormat:L(@" 已整理 %lu 张地图的 MPQ 包装。",@" Normalized MPQ packaging for %lu maps."),(unsigned long)result.normalized];
+        }
+        self.progressText.text=[counts stringByAppendingString:campaigns?L(@" 开始游戏 → 单人游戏 → 自定义战役。",@" Start game → Single Player → Custom Campaign."):L(@" 开始游戏 → 单人游戏 → 自定义游戏 → Download。",@" Start game → Single Player → Custom Game → Download.")];
+      }else{
+        self.detail.text=campaigns?L(@"战役导入未完成，已有战役和存档保持不变。",@"Campaign import did not complete. Existing campaigns and saves are unchanged."):L(@"地图导入未完成，原有地图与存档未更改。",@"Map import did not complete. Existing maps and saves are unchanged.");
+        NSString* reason=ran?@(result.error.c_str()):L(@"无法访问所选文件，请重新选择。",@"Cannot access the selected file. Choose it again.");
+        if(campaigns&&ran&&!result.error.empty())reason=L(@"战役文件无效、版本不支持或导入失败。请使用兼容 1.26a 的 .w3n，并检查可用空间。",@"Invalid, unsupported or unreadable campaign. Use a 1.26a-compatible .w3n and check free space.");
+        using refrozen::ios::MapIssue;
+        switch(result.issue){
+          case MapIssue::Envelope: reason=L(@"地图容器损坏、不完整或使用了无法自动转换的包装。",@"The map archive is damaged, incomplete or uses packaging that cannot be converted."); break;
+          case MapIssue::NewMapInfo: reason=L(@"地图信息采用新版格式，1.26a 无法读取。",@"Warcraft III 1.26a cannot read this newer map information format."); break;
+          case MapIssue::NewTerrain: reason=L(@"地图地形采用新版格式，1.26a 无法读取。",@"Warcraft III 1.26a cannot read this newer terrain format."); break;
+          case MapIssue::LuaOnly: reason=L(@"此地图使用 Lua 脚本，1.26a 仅支持 JASS 地图脚本。",@"This map uses Lua. Warcraft III 1.26a supports JASS map scripts."); break;
+          case MapIssue::Staging: reason=L(@"无法写入处理后的地图，请检查剩余空间。",@"Cannot write the processed map. Check available storage."); break;
+          case MapIssue::Cancelled: reason=L(@"地图导入已取消。",@"Map import cancelled."); break;
+          case MapIssue::None: break;
+        }
+        if(!result.issueFile.empty() && result.issue!=MapIssue::Cancelled){
+          NSString* file=@(result.issueFile.c_str());
+          if(file)reason=[NSString stringWithFormat:@"%@\n%@",file,reason];
+        }
+        self.progressText.text=reason;
+      }
+      fprintf(stderr,"ios-map-import: success=%d maps=%zu normalized=%zu bytes=%llu error=%s\n",ran&&bool(result),result.files.size(),result.normalized,(unsigned long long)result.bytes,result.error.c_str());[self refreshHome];
     });CFRunLoopWakeUp(CFRunLoopGetMain());
   }});
 }
@@ -269,10 +369,10 @@ NSString* ImportFailure(const refrozen::ios::GameTransactionResult& r){
   uint64_t budget=std::min<uint64_t>(UINT64_C(32)*1024*1024*1024,uint64_t(disk.f_bavail)*disk.f_frsize-512*1024*1024);
   _upload=std::make_unique<refrozen::ios::LauncherUpload>();__weak RFGameImportController* weakSelf=self;
   bool started=_upload->start(token.UTF8String,file.fileSystemRepresentation,budget,[weakSelf](bool ok,std::string path){
-    NSString* value=@(path.c_str());CFRunLoopPerformBlock(CFRunLoopGetMain(),kCFRunLoopDefaultMode,^{RFGameImportController* owner=weakSelf;if(!owner)return;[owner stopUpload];if(ok)[owner importFolder:[NSURL fileURLWithPath:value]];else owner.progressText.text=L(@"传输中断，请重新开启传输重试。",@"Transfer interrupted. Restart transfer to retry.");});CFRunLoopWakeUp(CFRunLoopGetMain());
+    NSString* value=@(path.c_str());CFRunLoopPerformBlock(CFRunLoopGetMain(),kCFRunLoopDefaultMode,^{RFGameImportController* owner=weakSelf;if(!owner)return;[owner stopUpload];if(ok){NSURL* received=[NSURL fileURLWithPath:value];if([value containsString:@".campaigns."])[owner importMaps:received campaigns:YES];else if([value containsString:@".maps."])[owner importMaps:received campaigns:NO];else [owner importFolder:received];}else owner.progressText.text=L(@"传输中断，请重新开启传输重试。",@"Transfer interrupted. Restart transfer to retry.");});CFRunLoopWakeUp(CFRunLoopGetMain());
   });
   if(!started){[self stopUpload];self.progressText.text=L(@"无法启动传输服务。",@"Cannot start transfer server.");return;}
-  self.progressText.text=[NSString stringWithFormat:L(@"在同一 Wi-Fi 的电脑浏览器打开：\nhttp://%@:%u/%@\n选择 ZIP，传输后自动校验。仅在可信网络使用；切后台自动关闭。",@"Open in a computer browser on the same Wi-Fi:\nhttp://%@:%u/%@\nUpload ZIP for validation. Use a trusted network; backgrounding stops the server."),ip,_upload->port,token];
+  self.progressText.text=[NSString stringWithFormat:L(@"在同一 Wi-Fi 的电脑浏览器打开：\nhttp://%@:%u/%@\n选择游戏资源、地图或战役，传输后在本机校验导入。仅在可信网络使用；切后台自动关闭。",@"Open in a computer browser on the same Wi-Fi:\nhttp://%@:%u/%@\nChoose game resources, maps or campaigns; check import results on this device. Use a trusted network; backgrounding stops the server."),ip,_upload->port,token];
   UIButtonConfiguration* config=self.network.configuration;config.title=L(@"关闭网页传输",@"Stop web transfer");self.network.configuration=config;
 }
 - (void)openInbox {
@@ -294,7 +394,7 @@ NSString* ImportFailure(const refrozen::ios::GameTransactionResult& r){
   // A failed replacement must not strand already verified active data. Entry
   // performs its full validation again after Start; this is only UI availability.
   const BOOL previouslyUsable=self.start.enabled;
-  self.busy=YES;self.mapsImport.enabled=NO;[self refreshHome];self.zip.enabled=NO;self.network.enabled=NO;self.inbox.enabled=NO;self.choose.enabled=NO;self.recover.enabled=NO;self.start.enabled=NO;self.cancel.enabled=YES;self.cancel.hidden=NO;
+  self.busy=YES;self.mapsImport.enabled=NO;self.campaignsImport.enabled=NO;[self refreshHome];self.zip.enabled=NO;self.network.enabled=NO;self.inbox.enabled=NO;self.choose.enabled=NO;self.recover.enabled=NO;self.start.enabled=NO;self.cancel.enabled=YES;self.cancel.hidden=NO;
   self.detail.text=L(@"正在准备并校验副本。请保留原文件；导入结束后将保留旧数据。",@"Preparing and validating a private copy. Keep the original files. Previous data will be retained.");
   _work=std::make_shared<ImportWork>();auto work=_work;
   NSString* candidate=[@"import-" stringByAppendingString:NSUUID.UUID.UUIDString];
@@ -346,7 +446,7 @@ NSString* ImportFailure(const refrozen::ios::GameTransactionResult& r){
         if(previouslyUsable)self.detail.text=[self.detail.text stringByAppendingString:L(@"\n仍可开始使用此前验证的数据。",@"\nYou can still start with previously verified data.")];
         self.progressText.text=L(@"未完成的私有副本已保留；重试使用新目录。",@"Incomplete private copy retained; retry uses a new folder.");
       }
-      self.mapsImport.enabled=self.start.enabled;[self refreshHome];
+      self.mapsImport.enabled=YES;self.campaignsImport.enabled=YES;[self refreshHome];
       fprintf(stderr,"ios-import: coordinated=%d success=%d stage=%d errno=%d maps=%zu previous=%d\n",ran,ran&&bool(result),static_cast<int>(result.error),result.systemError,result.maps.files.size(),result.activation.previousRetained);
       (void)error;
     });

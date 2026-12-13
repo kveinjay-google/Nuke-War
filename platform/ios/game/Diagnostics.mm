@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #include "Diagnostics.h"
 #include "DiagnosticLogStore.h"
+#include "NativeEntryDiagnostics.h"
 #include <mutex>
 #include <sys/utsname.h>
 #include <mach/mach.h>
@@ -31,7 +32,11 @@ void RFDiagnosticPhase(const char* phase) {
 
 void RFStartDiagnostics(NSURL* support) {
   std::lock_guard lock(logMutex);
-  if (started) return;
+  if (started) {
+    metadata[@"entry_invocations"] = @(refrozen::ios::RecordNativeEntryDiagnostics(stderr, [metadata[@"phase"] UTF8String]));
+    SaveMetadata();
+    return;
+  }
   NSFileManager* fm = NSFileManager.defaultManager;
   // Fixed private slots bound both session count and disk use. Previous legacy
   // logs are only read during export and are never extended by this version.
@@ -59,6 +64,7 @@ void RFStartDiagnostics(NSURL* support) {
   struct utsname machine{};uname(&machine);
   NSDictionary* info = NSBundle.mainBundle.infoDictionary;
   metadata = [@{@"session":NSUUID.UUID.UUIDString, @"started":NSDate.date.description,
+    @"pid":@(getpid()), @"entry_invocations":@(refrozen::ios::RecordNativeEntryDiagnostics(stderr, "entry")),
     @"phase":@"entry", @"bundle":NSBundle.mainBundle.bundleIdentifier?:@"unknown",
     @"version":info[@"CFBundleShortVersionString"]?:@"unknown", @"build":info[@"CFBundleVersion"]?:@"unknown",
     @"hardware":@(machine.machine), @"os":UIDevice.currentDevice.systemVersion,

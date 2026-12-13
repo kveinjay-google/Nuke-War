@@ -76,6 +76,10 @@ uint32_t CallGuest(Ctx& c,uint32_t va,std::initializer_list<uint32_t> args){
 int main(){using namespace recomp;using namespace refrozen::ios;
  g_guest_base=static_cast<uint8_t*>(mmap(nullptr,1ull<<32,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON|MAP_NORESERVE,-1,0));check(g_guest_base!=MAP_FAILED,"guest virtual reservation");
  for(auto [a,v]:std::initializer_list<std::pair<uint32_t,uint32_t>>{{0x6FAB4F80,0x1000},{0x6FAB65F4,0x2000},{0x11b4,0x555},{0x1214,0x555},{0x13c8,1},{0x13fc,2},{0x2028,0},{0x2058,0x3000},{0x3034,0x4000},{0x4010,2},{0x400c,0x5000},{0x5008,0x10000},{0x5004,0x5100},{0x5108,0x11000},{0x5104,0x80000000},{0x10000,0x6F931934},{0x11000,0x6F931934}})Wr32(a,v);
+ Wr32(0x6FAB7788,0x6000);Wr32(0x601c,2);Wr32(0x600c,0x7000);
+ for(unsigned i=0;i<2;++i){auto u=0x10000+i*0x1000;
+ Wr32(u+0x16c,i);Wr32(u+0x170,20+i);Wr32(0x7000+i*8,0xfffffffe);
+ Wr32(0x7004+i*8,0x9000+i*0x100);Wr32(0x9018+i*0x100,20+i);}
  Ctx c{};c.esp=0x8000;c.eax=11;c.ecx=12;c.edx=13;c.esi=14;c.edi=15;c.fpu.cw=0x37f;c.fpu.empty=0xff;
  const auto saved=c;const uint32_t scratch=c.esp-64;
  for(unsigned i=0;i<3;++i)Wr32(scratch+i*4,0xdeadbeefu+i);

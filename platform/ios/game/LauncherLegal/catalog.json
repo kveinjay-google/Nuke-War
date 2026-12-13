@@ -144,14 +144,14 @@
   },
   {
     "id": "stormlib",
-    "zh": "StormLib · MIT（构建工具）",
-    "en": "StormLib · MIT (build tools)",
-    "role_zh": "Mac 资源准备工具使用；不链接到此 iOS App。",
-    "role_en": "Used by Mac data preparation; not linked into this iOS App.",
+    "zh": "StormLib · MIT",
+    "en": "StormLib · MIT",
+    "role_zh": "用于 Mac 资源准备和 iOS 地图导入检查。",
+    "role_en": "Used for Mac data preparation and iOS map import inspection.",
     "files": [
       "stormlib-1.txt"
     ],
     "url": "https://github.com/ladislav-zezula/StormLib",
-    "scope": "host"
+    "scope": "runtime"
   }
 ]

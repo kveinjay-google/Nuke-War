@@ -1,0 +1,62 @@
+diff --git a/src/runtime/process.cpp b/src/runtime/process.cpp
+--- a/src/runtime/process.cpp
++++ b/src/runtime/process.cpp
+@@ -25,6 +25,9 @@
+ #include "runtime/lifted.h"
+ #include "runtime/log.h"
+ #include "runtime/platform.h"
++#if defined(__ANDROID__)
++#include "runtime/android_thread_stack.h"
++#endif
+ #if defined(__APPLE__)
+ #include <TargetConditionals.h>
+ #if TARGET_OS_IPHONE
+@@ -366,6 +369,18 @@
+ }  // namespace
+ 
+ static uint32_t RunOnMainThread(Thread* t, uint32_t entry) {
++#if defined(__ANDROID__)
++  // ART checks JNI callback stack bounds. SDL's Java game thread reserves
++  // kHostStack before startup, so preserve its registered OS stack throughout.
++  const auto stack = platform::CurrentNativeThreadStack();
++  if (stack.error || !stack.base || stack.size < kHostStack)
++    FatalF("Android game thread stack is too small: actual=%zu required=%zu error=%d",
++           stack.size, kHostStack, stack.error);
++  std::fprintf(stderr, "android-stack: registered base=%p bytes=%zu required=%zu\n",
++               stack.base, stack.size, kHostStack);
++  stall::Init(stack.base, static_cast<char*>(stack.base) + stack.size);
++  return RunGuestThread(t, entry, nullptr);
++#else
+   void* stack = mmap(nullptr, kHostStack, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+   if (stack == MAP_FAILED) FatalF("cannot allocate the main guest stack");
+@@ -378,6 +393,7 @@
+   stall::Init(stack, static_cast<char*>(stack) + kHostStack);
+   platform::RunOnStack(stack, kHostStack, GuestMainTrampoline);
+   return g_main_exit;
++#endif
+ }
+ 
+ const PeImage* ImageAt(uint32_t va) {
+diff --git a/src/runtime/android_thread_stack.h b/src/runtime/android_thread_stack.h
+new file mode 100644
+--- /dev/null
++++ b/src/runtime/android_thread_stack.h
+@@ -0,0 +1,17 @@
++#pragma once
++#include <pthread.h>
++#include <cstddef>
++
++namespace recomp::platform {
++struct NativeThreadStack { void* base = nullptr; size_t size = 0; int error = 0; };
++// Query the OS-owned stack registered with ART. JNI callbacks must use it.
++inline NativeThreadStack CurrentNativeThreadStack() {
++  NativeThreadStack stack;
++  pthread_attr_t attr;
++  stack.error = pthread_getattr_np(pthread_self(), &attr);
++  if (stack.error) return stack;
++  stack.error = pthread_attr_getstack(&attr, &stack.base, &stack.size);
++  pthread_attr_destroy(&attr);
++  return stack;
++}
++} // namespace recomp::platform

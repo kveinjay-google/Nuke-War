@@ -1,0 +1,11 @@
+--- a/src/gpu/metal/SDL_gpu_metal.m
++++ b/src/gpu/metal/SDL_gpu_metal.m
+@@ -3702,7 +3702,7 @@
+ 
+     windowData->layer = (__bridge CAMetalLayer *)(SDL_Metal_GetLayer(windowData->view));
+     windowData->layer.device = renderer->device;
+-    if (renderer->nukewarTimingEnabled) {
++    if (renderer->nukewarTimingEnabled || SDL_GetHintBoolean("NUKEWAR_METAL_PRESENTED", false)) {
+         windowData->nukewarPresentedState = (void *)CFBridgingRetain([NWPresentedState new]);
+     }
+ #ifdef SDL_PLATFORM_MACOS

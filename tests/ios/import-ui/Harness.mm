@@ -22,19 +22,38 @@ static BOOL CheckPages(RFGameImportController* ui,NSURL* documents){
  if(ui.currentPage!=1||!ui.choose.window||ui.accepted){[[NSString stringWithFormat:@"line=%d page=%ld",__LINE__,(long)ui.currentPage] writeToURL:[documents URLByAppendingPathComponent:@"page-contract-failure.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];return NO;}
  NSString* homeCopy=PageCopy(ui.homePage);
  if(![homeCopy containsString:@"Nuke War"]||[homeCopy containsString:@"冰封王座"]||[homeCopy containsString:@"THE FROZEN THRONE"])return NO;
+ [ui showPage:1];UIButton* help=nil;
+ for(UIView* child in ((UIStackView*)((UIScrollView*)ui.resourcesPage.subviews.firstObject).subviews.firstObject).arrangedSubviews){
+   for(UIView* candidate in child.subviews)if([candidate.accessibilityIdentifier isEqualToString:@"launcher.resources.help"])help=(UIButton*)candidate;
+ }
+ if(!help)return NO;[help sendActionsForControlEvents:UIControlEventTouchUpInside];
+ if(ui.currentPage!=2||ui.importHelp.hidden||!ui.gestureHelp.hidden||ui.helpTabs.selectedSegmentIndex!=1)return NO;
+ [ui showPage:5];if(![ui.view viewWithTag:940]||!ui.diagnostics.window)return NO;
  for(NSInteger page=0;page<5;page++){
   UIButton* nav=(UIButton*)[ui.view viewWithTag:920+page];if(!nav){[[NSString stringWithFormat:@"line=%d page=%ld",__LINE__,(long)ui.currentPage] writeToURL:[documents URLByAppendingPathComponent:@"page-contract-failure.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];return NO;}
   [nav sendActionsForControlEvents:UIControlEventTouchUpInside];[ui.view layoutIfNeeded];
   if(ui.currentPage!=page||!nav.selected){[[NSString stringWithFormat:@"line=%d page=%ld",__LINE__,(long)ui.currentPage] writeToURL:[documents URLByAppendingPathComponent:@"page-contract-failure.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];return NO;}
   for(UIButton* b in ui.navigation)if(!WithinPage(b,ui.view)){[[NSString stringWithFormat:@"line=%d page=%ld",__LINE__,(long)ui.currentPage] writeToURL:[documents URLByAppendingPathComponent:@"page-contract-failure.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];return NO;}
   if(page==0&&(!WithinPage(ui.homePrimary,ui.view)||ui.choose.window)){[[NSString stringWithFormat:@"line=%d page=%ld",__LINE__,(long)ui.currentPage] writeToURL:[documents URLByAppendingPathComponent:@"page-contract-failure.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];return NO;}
-  if(page==1&&(!ui.choose.window||![ui.view viewWithTag:940])){[[NSString stringWithFormat:@"line=%d page=%ld",__LINE__,(long)ui.currentPage] writeToURL:[documents URLByAppendingPathComponent:@"page-contract-failure.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];return NO;}
+  if(page==1&&(!ui.choose.window||[ui.view viewWithTag:940])){[[NSString stringWithFormat:@"line=%d page=%ld",__LINE__,(long)ui.currentPage] writeToURL:[documents URLByAppendingPathComponent:@"page-contract-failure.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];return NO;}
   if(page==2){
-   UIScrollView* scroll=(UIScrollView*)ui.pageHost.subviews.firstObject.subviews.firstObject;
+   UISegmentedControl* tabs=nil;
+   for(UIView* child in ui.pageHost.subviews.firstObject.subviews)
+    if([child.accessibilityIdentifier isEqualToString:@"launcher.help.tabs"]&&[child isKindOfClass:UISegmentedControl.class])tabs=(UISegmentedControl*)child;
+   if(!tabs||tabs.numberOfSegments!=2||!ui.gestureHelp||!ui.importHelp){[@"help-tabs-missing" writeToURL:[documents URLByAppendingPathComponent:@"page-contract-failure.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];return NO;}
+   [ui.gestureHelp showLesson:6];
+   tabs.selectedSegmentIndex=1;[tabs sendActionsForControlEvents:UIControlEventValueChanged];[ui.view layoutIfNeeded];
+   if(!ui.gestureHelp.hidden||ui.importHelp.hidden){[@"help-import-tab" writeToURL:[documents URLByAppendingPathComponent:@"page-contract-failure.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];return NO;}
+   UIScrollView* scroll=(UIScrollView*)ui.importHelp.subviews.firstObject;
    UIStackView* stack=(UIStackView*)scroll.subviews.firstObject;
-   // On a large iPad the entire Chinese guide can fit; when it does not,
-   // the scroll content must still include the last section and bottom inset.
-   if(stack.arrangedSubviews.count!=10||scroll.contentSize.height+1<stack.frame.origin.y+stack.frame.size.height+32||scroll.contentSize.width>scroll.bounds.size.width+1){[[NSString stringWithFormat:@"line=%d page=%ld",__LINE__,(long)ui.currentPage] writeToURL:[documents URLByAppendingPathComponent:@"page-contract-failure.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];return NO;}
+   // The complete original import guide remains independently scrollable.
+   if(![scroll isKindOfClass:UIScrollView.class]||![stack isKindOfClass:UIStackView.class]||stack.arrangedSubviews.count!=12||scroll.contentSize.height+1<stack.frame.origin.y+stack.frame.size.height+32||scroll.contentSize.width>scroll.bounds.size.width+1){[[NSString stringWithFormat:@"line=%d page=%ld",__LINE__,(long)ui.currentPage] writeToURL:[documents URLByAppendingPathComponent:@"page-contract-failure.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];return NO;}
+   tabs.selectedSegmentIndex=0;[tabs sendActionsForControlEvents:UIControlEventValueChanged];[ui.view layoutIfNeeded];
+   if(ui.gestureHelp.hidden||!ui.importHelp.hidden||ui.gestureHelp.currentPage!=6){[@"help-topic-return" writeToURL:[documents URLByAppendingPathComponent:@"page-contract-failure.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];return NO;}
+   RFGestureHelpView* retained=ui.gestureHelp;
+   [ui showPage:0];[ui showPage:2];[ui.view layoutIfNeeded];
+   if(ui.gestureHelp!=retained||ui.gestureHelp.currentPage!=6){[@"help-launcher-return" writeToURL:[documents URLByAppendingPathComponent:@"page-contract-failure.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];return NO;}
+   [ui.gestureHelp showLesson:0];
   }
   if(page==3){NSString* copy=PageCopy(ui.pageHost);
    if(![copy containsString:@"Nuke War"]||![copy containsString:@"Nuke Hour"]||![copy containsString:@"https://nukehour.com"]||[copy containsString:@"AI"]||[copy containsString:@"reFrozen"]||[copy containsString:@"x86recomp"]||[copy containsString:@"retronative"]){[@"about-brand-contract" writeToURL:[documents URLByAppendingPathComponent:@"page-contract-failure.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];return NO;}
@@ -92,7 +111,7 @@ static BOOL CheckPages(RFGameImportController* ui,NSURL* documents){
   __block NSUInteger recoveryStep=0;
   __block NSArray<NSURL*>* recoveryFolders=nil;
   __block BOOL retryStarted=NO;
-  __block BOOL mapStarted=NO,mapImported=NO;
+  __block BOOL mapStarted=NO,mapImported=NO,campaignStarted=NO,campaignImported=NO;
   __block CFAbsoluteTime busySince=0;
   [NSTimer scheduledTimerWithTimeInterval:.5 repeats:YES block:^(NSTimer* timer){
    UIWindow* window=nil;for(UIWindow* w in UIApplication.sharedApplication.windows)if([w.rootViewController isKindOfClass:RFGameImportController.class])window=w;
@@ -170,16 +189,30 @@ static BOOL CheckPages(RFGameImportController* ui,NSURL* documents){
     [ui documentPicker:nil didPickDocumentsAtURLs:@[[NSBundle.mainBundle URLForResource:@"maps-fixture" withExtension:@"zip"]]];return;
    }
    if(!mapImported){
-    NSURL* downloads=[documents URLByAppendingPathComponent:@"Game/Maps/Download"];
-    for(NSURL* batch in [NSFileManager.defaultManager contentsOfDirectoryAtURL:downloads includingPropertiesForKeys:nil options:0 error:nil]){
-      if([NSFileManager.defaultManager fileExistsAtPath:[[batch.path stringByAppendingPathComponent:@"Pack"] stringByAppendingPathComponent:@"Standalone.w3x"]])mapImported=YES;
-    }
+    NSURL* imported=[documents URLByAppendingPathComponent:@"Game/Maps/Download/Standalone.w3x"];
+    NSData* normalized=[NSData dataWithContentsOfURL:imported];
+    mapImported=normalized.length==544 &&
+      std::memcmp(static_cast<const char*>(normalized.bytes)+512,"MPQ\x1a",4)==0;
     if(!mapImported||ui.choosingMaps||!ui.mapsImport.enabled){[timer invalidate];NSDictionary* failure=@{@"run_id":runID,@"failure":@"standalone-map-ui-import",@"resumed":@NO,@"detail":ui.progressText.text?:@""};[[NSJSONSerialization dataWithJSONObject:failure options:0 error:nil] writeToURL:[documents URLByAppendingPathComponent:resultName] atomically:YES];ui.accepted=YES;return;}
    }
    if(!retryStarted){
     NSURL* invalid=[documents URLByAppendingPathComponent:[@"Invalid-" stringByAppendingString:runID]];
     [NSFileManager.defaultManager createDirectoryAtURL:invalid withIntermediateDirectories:YES attributes:nil error:nil];
     retryStarted=YES;[ui importFolder:invalid];return;
+   }
+   NSURL* campaignFixture=[NSBundle.mainBundle URLForResource:@"campaign-real" withExtension:@"w3n"];
+   if(campaignFixture&&!campaignStarted){
+    campaignStarted=YES;ui.choosingCampaigns=YES;ui.choosingMaps=NO;
+    [ui documentPicker:nil didPickDocumentsAtURLs:@[campaignFixture]];return;
+   }
+   if(campaignFixture&&!campaignImported){
+    NSData* source=[NSData dataWithContentsOfURL:campaignFixture];
+    NSData* imported=[NSData dataWithContentsOfURL:[documents URLByAppendingPathComponent:@"Game/Campaigns/campaign-real.w3n"]];
+    campaignImported=[source isEqualToData:imported];
+    if(!campaignImported||ui.choosingCampaigns||!ui.campaignsImport.enabled){
+     [timer invalidate];NSDictionary* failure=@{@"run_id":runID,@"failure":@"real-campaign-ui-import",@"resumed":@NO,@"detail":ui.progressText.text?:@""};
+     [[NSJSONSerialization dataWithJSONObject:failure options:0 error:nil] writeToURL:[documents URLByAppendingPathComponent:resultName] atomically:YES];ui.accepted=YES;return;
+    }
    }
    [timer invalidate];[ui.view layoutIfNeeded];
    NSMutableArray* rects=[NSMutableArray array];UIStackView* stack=(UIStackView*)[ui.view viewWithTag:800];
@@ -190,7 +223,7 @@ static BOOL CheckPages(RFGameImportController* ui,NSURL* documents){
    BOOL mapOK=[NSFileManager.defaultManager fileExistsAtPath:[documents.path stringByAppendingPathComponent:@"Game/Maps/Test.w3x"]];
    NSArray* retained=[NSFileManager.defaultManager contentsOfDirectoryAtURL:ui.staging includingPropertiesForKeys:nil options:0 error:nil];BOOL backup=NO;
    for(NSURL* f in retained)if([NSFileManager.defaultManager fileExistsAtPath:[f.path stringByAppendingPathComponent:@"test-save.w3z"]])backup=YES;
-   NSDictionary* result=@{@"standalone_map_imported":@(mapImported),@"pages_checked":@YES,@"offline_licenses_checked":@YES,@"synthetic_only":@YES,@"failed_retry_preserved_start":@(retryStarted&&ui.start.enabled),@"active_data_valid":@(activeValid),@"recovery_pages":@(recoveryStep==4),@"resumed":@NO,@"run_id":runID,@"start_enabled":@(ui.start.enabled),@"cancel_hidden":@(ui.cancel.hidden),@"map_copied":@(mapOK),@"old_save_retained":@(backup),@"layout_widths_valid":@(layout),@"screen_width":@(ui.view.bounds.size.width),@"screen_height":@(ui.view.bounds.size.height),@"rects":rects};
+   NSDictionary* result=@{@"real_campaign_imported":@(campaignImported),@"standalone_map_imported":@(mapImported),@"pages_checked":@YES,@"offline_licenses_checked":@YES,@"synthetic_only":@YES,@"failed_retry_preserved_start":@(retryStarted&&ui.start.enabled),@"active_data_valid":@(activeValid),@"recovery_pages":@(recoveryStep==4),@"resumed":@NO,@"run_id":runID,@"start_enabled":@(ui.start.enabled),@"cancel_hidden":@(ui.cancel.hidden),@"map_copied":@(mapOK),@"old_save_retained":@(backup),@"layout_widths_valid":@(layout),@"screen_width":@(ui.view.bounds.size.width),@"screen_height":@(ui.view.bounds.size.height),@"rects":rects};
    [[NSJSONSerialization dataWithJSONObject:result options:NSJSONWritingPrettyPrinted error:nil] writeToURL:[documents URLByAppendingPathComponent:resultName] atomically:YES];
    [NSTimer scheduledTimerWithTimeInterval:.2 repeats:YES block:^(NSTimer* startTimer){
      NSURL* marker=[documents URLByAppendingPathComponent:[@"ui-test-continue-" stringByAppendingString:runID]];

@@ -1,0 +1,56 @@
+--- a/src/runtime/hle/native_runtime_options.h
++++ b/src/runtime/hle/native_runtime_options.h
+@@ -11,6 +11,10 @@
+ // Positions and dimensions use game-client pixels, never host window pixels.
+ using NativePhysicalCameraObserver=void(*)(int,int,int,int,bool,bool);
+ inline std::atomic<NativePhysicalCameraObserver> nativePhysicalCameraObserver{nullptr};
++inline std::atomic<float> nativeMouseSpeed{1.f};
++inline void SetMouseSpeed(float speed){
++  nativeMouseSpeed.store(speed>=.5f&&speed<=2.f?speed:1.f,std::memory_order_relaxed);
++}
+ inline std::atomic<bool> nativeMouseInvertY{false};
+ inline void SetMouseInvertY(bool invert){nativeMouseInvertY.store(invert,std::memory_order_relaxed);}
+ inline float PhysicalMouseY(float delta,bool touch){
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -701,7 +701,11 @@
+       break;
+     }
+     case SDL_EVENT_MOUSE_MOTION: {
+-      const float relative_y=hle::PhysicalMouseY(e.motion.yrel,e.motion.which==SDL_TOUCH_MOUSEID);
++      const bool physical=e.motion.which!=SDL_TOUCH_MOUSEID && e.motion.which!=SDL_PEN_MOUSEID &&
++                          e.motion.which!=hle::nativeHUDPointer && e.motion.which!=kTestPointer;
++      const float gain=physical?hle::nativeMouseSpeed.load(std::memory_order_relaxed):1.f;
++      const float relative_x=e.motion.xrel*gain;
++      const float relative_y=hle::PhysicalMouseY(e.motion.yrel*gain,!physical);
+       uint32_t h = HwndForSdl(e.motion.windowID);
+       if (!h) break;
+       int ox, oy;
+@@ -716,7 +720,7 @@
+       }
+       {
+         static float rx = 0, ry = 0;  // sub-mickey remainder
+-        rx += e.motion.xrel;
++        rx += relative_x;
+         ry += relative_y;
+         int dx = int(rx), dy = int(ry);
+         rx -= dx;
+@@ -746,7 +750,7 @@
+         // one pixel of the game's screen, as a mickey is on Windows, so
+         // mouse look turns the same windowed, fullscreen and in any mode.
+         static float fx = 0, fy = 0;  // sub-pixel remainder
+-        fx += e.motion.xrel;
++        fx += relative_x;
+         fy += relative_y;
+         int dx = int(fx), dy = int(fy);
+         fx -= dx;
+@@ -762,8 +766,7 @@
+         g_mouse_x = ox + px;
+         g_mouse_y = oy + py;
+       }
+-      if(e.motion.which!=SDL_TOUCH_MOUSEID && e.motion.which!=SDL_PEN_MOUSEID &&
+-         e.motion.which!=hle::nativeHUDPointer && e.motion.which!=kTestPointer)
++      if(physical)
+         ObservePhysicalCamera(h,g_mouse_x-ox,g_mouse_y-oy);
+       Post(h, WM_MOUSEMOVE, MouseKeys(), MkLparam(g_mouse_x - ox, g_mouse_y - oy));
+       break;

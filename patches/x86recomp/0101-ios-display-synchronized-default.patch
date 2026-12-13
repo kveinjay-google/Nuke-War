@@ -1,0 +1,20 @@
+--- a/src/runtime/hle/opengl32.cpp
++++ b/src/runtime/hle/opengl32.cpp
+@@ -216,10 +216,16 @@
+   return h;
+ }
+ 
+-// Match D3D/DDraw: explicit host override, otherwise retain guest policy.
++// iOS mailbox emulation still renders frames the display cannot show.
++// Use the swapchain's actual display cadence (including 120 Hz), not a
++// fixed frame cap. Explicit host overrides retain their existing semantics.
+ bool GlVsync(bool requested) {
+   if (const char* value = Env("VSYNC")) return *value && *value != '0';
++#if defined(__IPHONE_OS_VERSION_MIN_REQUIRED)
++  return true;
++#else
+   return requested;
++#endif
+ }
+ 
+ HLE("opengl32.dll", wglMakeCurrent, 2) {

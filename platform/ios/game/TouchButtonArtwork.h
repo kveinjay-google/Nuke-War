@@ -1,5 +1,8 @@
 #pragma once
 #import <UIKit/UIKit.h>
+#include <vector>
+#include <cstdint>
+#include <cstring>
 
 // Four rows (Human/Orc/Night Elf/Undead), three independently painted
 // components (travel well, thumb, nine-slice frame). One 6 MiB source, no
@@ -18,7 +21,24 @@ static UIImage* RFTouchChromeArtwork(NSInteger race,NSInteger part) {
   NSNumber* key=@(race*3+part);UIImage* image=components[key];if(image)return image;
   CGImageRef crop=CGImageCreateWithImageInRect(source.CGImage,CGRectMake(part*362,race*362,362,362));
   if(!crop)return nil;image=[UIImage imageWithCGImage:crop scale:3 orientation:UIImageOrientationUp];CGImageRelease(crop);
-  if(part==2)image=[image resizableImageWithCapInsets:UIEdgeInsetsMake(16,16,16,16) resizingMode:UIImageResizingModeStretch];
+  if(part==2){
+    image=[image resizableImageWithCapInsets:UIEdgeInsetsMake(16,16,16,16) resizingMode:UIImageResizingModeStretch];
+  }else{
+    // The painted centers differ from the atlas grid centers. Translate each
+    // source tile once at 1:1, preserving the visible diameter and the scale.
+    static constexpr CGPoint centers[4][2]={
+      {{193,190},{180,194}}, {{193,188},{180,192}},
+      {{192,182},{177,184}}, {{193,177},{180,178}},
+    };
+    const CGPoint center=centers[race][part];
+    UIGraphicsImageRendererFormat* format=[UIGraphicsImageRendererFormat preferredFormat];
+    format.scale=1;format.opaque=NO;
+    UIImage* centered=[[[UIGraphicsImageRenderer alloc]initWithSize:CGSizeMake(362,362) format:format]
+      imageWithActions:^(UIGraphicsImageRendererContext* context){
+        [image drawInRect:CGRectMake(181-center.x,181-center.y,362,362)];
+      }];
+    image=[UIImage imageWithCGImage:centered.CGImage scale:3 orientation:UIImageOrientationUp];
+  }
   components[key]=image;return image;
 }
 // Draw fixed point-size caps with the entire painted ornament protected.
@@ -63,7 +83,7 @@ static NSInteger RFTouchBadgeIndex(NSString* ident) {
     @"skillQ":@13,@"skillW":@14,@"skillE":@15,@"skillR":@16,
     @"item7":@17,@"item8":@17,@"item4":@17,@"item5":@17,@"item1":@17,@"item2":@17,
     @"shift":@18,@"joystick":@19,@"control":@20,@"move":@21,@"build":@22,@"worker":@23,
-    @"hero2":@7,@"hero3":@7,@"townhall":@8,@"subgroup":@24,
+    @"hero2":@7,@"hero3":@7,@"townhall":@8,@"townportal":@8,@"teleport":@16,@"subgroup":@24,
     @"custom1":@25,@"custom2":@25,@"custom3":@25,@"custom4":@25,
     @"custom5":@25,@"custom6":@25,@"custom7":@25,@"custom8":@25,
     @"chat":@26,@"learn":@27,@"health":@28,@"quests":@29,@"allies":@30,
@@ -103,9 +123,14 @@ static UIImage* RFTouchBadgeArtwork(NSInteger race,NSInteger index,CGSize size,B
   CGImageRef crop=CGImageCreateWithImageInRect(sheet.CGImage,rect);if(!crop)return nil;
   UIImage* input=[UIImage imageWithCGImage:crop];CGImageRelease(crop);
   UIGraphicsImageRendererFormat* format=[UIGraphicsImageRendererFormat preferredFormat];format.scale=scale;
+  if(objectOnly)size.height=size.width*input.size.height/input.size.width;
   UIGraphicsImageRenderer* renderer=[[UIGraphicsImageRenderer alloc]initWithSize:size format:format];
   // Rasterize to an independent, small bitmap. Cached crops never retain sheets.
-  UIImage* output=[renderer imageWithActions:^(UIGraphicsImageRendererContext*){[input drawInRect:(CGRect){CGPointZero,size}];}];
+  UIImage* output=[renderer imageWithActions:^(UIGraphicsImageRendererContext*){
+    CGFloat fit=MIN(size.width/input.size.width,size.height/input.size.height);
+    CGSize fitted=CGSizeMake(input.size.width*fit,input.size.height*fit);
+    [input drawInRect:CGRectMake((size.width-fitted.width)/2,(size.height-fitted.height)/2,fitted.width,fitted.height)];
+  }];
   [badges setObject:output forKey:key cost:CGImageGetBytesPerRow(output.CGImage)*CGImageGetHeight(output.CGImage)];return output;
 }
 
@@ -148,6 +173,29 @@ static UIImage* RFCircularArtwork(UIImage* art,CGSize size,UIColor* accent,UICol
  [cache setObject:@[art?:NSNull.null,image] forKey:key cost:CGImageGetBytesPerRow(image.CGImage)*CGImageGetHeight(image.CGImage)];return image;
 }
 
+// Remove only dark backdrop connected to the cropped tile perimeter.
+// Interior shadows remain intact; this runs once per race/action, never per frame.
+static UIImage* RFTransparentBadgeObject(UIImage* image) {
+ size_t w=CGImageGetWidth(image.CGImage),h=CGImageGetHeight(image.CGImage);
+ if(!w||!h||w>1024||h>1024)return image;
+ std::vector<uint8_t> pixels(w*h*4),seen(w*h);std::vector<size_t> queue;
+ CGColorSpaceRef cs=CGColorSpaceCreateDeviceRGB();
+ CGContextRef c=CGBitmapContextCreate(pixels.data(),w,h,8,w*4,cs,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);
+ CGColorSpaceRelease(cs);if(!c)return image;
+ CGContextDrawImage(c,CGRectMake(0,0,w,h),image.CGImage);
+ auto visit=[&](size_t n){if(seen[n])return;seen[n]=1;
+   auto* p=&pixels[n*4];if(MAX(p[0],MAX(p[1],p[2]))<72){queue.push_back(n);}};
+ for(size_t x=0;x<w;++x){visit(x);visit((h-1)*w+x);}
+ for(size_t y=0;y<h;++y){visit(y*w);visit(y*w+w-1);}
+ for(size_t i=0;i<queue.size();++i){size_t n=queue[i],x=n%w,y=n/w;
+   if(x)visit(n-1);if(x+1<w)visit(n+1);if(y)visit(n-w);if(y+1<h)visit(n+w);
+ }
+ for(size_t n:queue)memset(&pixels[n*4],0,4);
+ CGImageRef result=CGBitmapContextCreateImage(c);CGContextRelease(c);
+ UIImage* output=result?[UIImage imageWithCGImage:result scale:image.scale orientation:UIImageOrientationUp]:image;
+ if(result)CGImageRelease(result);return output;
+}
+
 static UIImage* RFRoundBadgeArtwork(NSInteger race,NSInteger index,CGSize size,UIColor* accent,UIColor* surface) {
  UIImage* source=RFTouchBadgeArtwork(race,index,CGSizeMake(96,96),YES);if(!source)return nil;
  // Crop off the original square rim. This operation is cached with the frame.
@@ -155,8 +203,8 @@ static UIImage* RFRoundBadgeArtwork(NSInteger race,NSInteger index,CGSize size,U
  dispatch_once(&once,^{objects=[NSCache new];objects.countLimit=144;});
  NSNumber* key=@(race*36+index);UIImage* object=[objects objectForKey:key];
  if(!object){CGFloat w=CGImageGetWidth(source.CGImage),h=CGImageGetHeight(source.CGImage);
-  CGImageRef crop=CGImageCreateWithImageInRect(source.CGImage,CGRectMake(w*.07,h*.04,w*.86,h*.90));
-  if(!crop)return nil;object=[UIImage imageWithCGImage:crop];CGImageRelease(crop);[objects setObject:object forKey:key];}
+  CGImageRef crop=CGImageCreateWithImageInRect(source.CGImage,CGRectMake(w*.07,h*.09,w*.86,h*.85));
+  if(!crop)return nil;object=RFTransparentBadgeObject([UIImage imageWithCGImage:crop]);CGImageRelease(crop);[objects setObject:object forKey:key];}
  return RFCircularArtwork(object,size,accent,surface,YES);
 }
 

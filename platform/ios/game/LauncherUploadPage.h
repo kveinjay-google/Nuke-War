@@ -1,0 +1,18 @@
+#pragma once
+namespace refrozen::ios {
+inline constexpr const char* kLauncherUploadPage=R"HTML(<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nuke War · 网页传输</title>
+<style>body{background:#0b1926;color:#e5d4a5;font:18px system-ui;max-width:720px;margin:5vh auto;padding:24px}h1{font-size:36px}fieldset{border:1px solid #667383;border-radius:16px;padding:20px}label{display:block;margin:12px 0}select,input,button{font:inherit;max-width:100%;box-sizing:border-box}select,button{padding:12px;border-radius:10px}button{background:#e5d4a5;color:#0b1926;border:0;margin-top:20px}progress{width:100%;margin-top:20px}p{line-height:1.6}a{color:#e5d4a5}</style>
+<h1>Nuke War</h1><fieldset><legend>网页传输 / Web transfer</legend>
+<label for="kind">导入类型 / Import type</label><select id="kind"><option value="game">游戏资源 / Game resources</option><option value="maps">地图 / Maps</option><option value="campaigns">战役 / Campaigns</option></select>
+<p id="hint"></p><label for="file">选择文件 / Choose file</label><input id="file" type="file" accept=".zip">
+<br><button id="upload">传输到设备 / Upload to device</button><progress id="progress" max="100" value="0" aria-label="上传进度 / Upload progress"></progress><p id="status" role="status">保持设备亮屏，使用同一可信 Wi-Fi。 / Keep the device awake on the same trusted Wi-Fi.</p></fieldset>
+<details><summary>使用方法与限制 / Instructions & limits</summary><p>游戏资源：选择匹配的 TFT 1.26a 完整 ZIP。地图：w3m、w3x 或地图 ZIP。战役：w3n 或战役 ZIP。地图与战役需要先导入游戏资源。每次传输一个文件；地图或战役 ZIP 最多 512 个，解压后合计不超过 2 GiB。ZIP 不支持加密、分卷或 ZIP64。上传后在设备确认校验与导入结果；导入通过不保证所有第三方脚本兼容。传输结束服务自动关闭，再次上传需在启动器重新开启。</p><p>Game: matching complete TFT 1.26a ZIP. Maps: w3m, w3x or ZIP. Campaigns: w3n or ZIP. Import game resources first. One upload per session; map/campaign ZIP: up to 512 files, 2 GiB expanded. No encrypted, split or ZIP64 archives. Check final validation on your device. Import does not guarantee script compatibility. Restart web transfer in the launcher for another upload.</p></details>
+<script>
+const kind=document.getElementById('kind'),file=document.getElementById('file'),button=document.getElementById('upload'),status=document.getElementById('status'),progress=document.getElementById('progress');
+const formats={game:['zip'],maps:['w3m','w3x','zip'],campaigns:['w3n','zip']};
+function update(){file.accept=formats[kind.value].map(x=>'.'+x).join(',');file.value='';document.getElementById('hint').textContent={game:'完整 TFT 1.26a ZIP / Complete TFT 1.26a ZIP',maps:'地图或地图合集 / Map or map pack · w3m / w3x / ZIP',campaigns:'自定义战役 / Custom campaign · w3n / ZIP'}[kind.value];}kind.addEventListener('change',update);update();
+button.addEventListener('click',()=>{const selected=file.files[0];if(!selected){status.textContent='请选择文件 / Choose a file';return;}const ext=selected.name.split('.').pop().toLowerCase();if(!formats[kind.value].includes(ext)){status.textContent='文件类型不匹配，请重新选择 / File type does not match';return;}const route=location.pathname+(kind.value==='game'?'':'/'+kind.value+'/'+ext);button.disabled=true;kind.disabled=true;file.disabled=true;progress.value=0;const request=new XMLHttpRequest();request.open('POST',route);request.timeout=1800000;request.upload.onprogress=e=>{if(e.lengthComputable)progress.value=e.loaded/e.total*100};request.onload=()=>{status.textContent=request.responseText; if(request.status!==200){button.disabled=false;kind.disabled=false;file.disabled=false;}};request.onerror=request.ontimeout=()=>{status.textContent='连接中断，请在启动器重新开启网页传输 / Connection interrupted; restart web transfer in the launcher';button.disabled=false;kind.disabled=false;file.disabled=false;};request.send(selected);});
+</script></html>)HTML";
+}

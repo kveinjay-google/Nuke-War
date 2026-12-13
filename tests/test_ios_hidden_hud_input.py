@@ -28,6 +28,7 @@ fixture = r'''
 #include "HudPresentation.h"
 #include "CommandPopup.h"
 #include "TouchControlsModel.h"
+#include "CameraGesturePreferences.h"
 #include <cstdio>
 using namespace refrozen::ios;
 using RFPoint=refrozen::ios::Point;
@@ -60,6 +61,7 @@ int selection=0;
 template<class Read> bool normalSelectionMode(Read){return true;}
 template<class Read> int localSelectionCount(Read){return selection;}
 namespace refrozen::ios::popup {
+bool teleportArmed(){return false;}
 bool surfaceMinimap(Point p){return hud::inside({.01,.76,.18,.99},p);}
 std::optional<State> surfaceCommand(Point p){return hud::inside({.8,.8,.98,.98},p)?std::optional<State>(State{}):std::nullopt;}
 std::optional<InventoryHit> surfaceInventory(Point p){return hud::inside({.5,.74,.7,.9},p)?std::optional<InventoryHit>(InventoryHit{}):std::nullopt;}
@@ -83,7 +85,7 @@ void check(bool ok,const char* message){if(!ok){fprintf(stderr,"FAIL %s\n",messa
 int main(){@autoreleasepool {
  auto c=[RFControls new];c.gameplayVisible=YES;c.window=[NSObject new];
  c.bounds=CGRectMake(0,0,800,600);c.gameView=[UIView new];c.gameView.bounds=c.bounds;
- c.preferences=[@{@"hideHUD":@NO} mutableCopy];
+ c.preferences=[@{@"hideHUD":@NO,@"cameraDragFingers":@1} mutableCopy];
  check(bool([c inventoryAt:CGPointMake(440,462)]),"visible inventory retains original hit");
  check(bool([c commandAt:CGPointMake(680,552)]),"visible skill retains original hit");
  check(![c singlePanAt:CGPointMake(80,510)],"visible minimap reserves click");
@@ -102,6 +104,18 @@ int main(){@autoreleasepool {
   check([c singlePanAt:screen(.1,.85)],"fitted old minimap remains world");
   check(![c singlePanAt:screen(.87,.28)],"fitted detached minimap reserves click");
  }
+ recomp::gfx::presented={1600,1200,1600,1200,{0,0,1600,1200}};
+ check(hud::placeSidebar(hud::published,{.02,.09,.97,.98},.71,1600,1200),"sidebar fits safe area");
+ auto target=[&](size_t i,popup::Point p){
+   auto panel=hud::published.panels[i];
+   auto point=hud::transfer(p,panel.source,panel.target);
+   return CGPointMake(point.x*800,point.y*600);
+ };
+ check(bool([c commandAt:target(2,{.85,.92})]),"sidebar command mapped to original command");
+ check(bool([c inventoryAt:target(1,{.55,.77})]),"sidebar inventory mapped to original item");
+ check(![c singlePanAt:target(1,{.55,.77})],"sidebar never starts camera panning");
+ check([c minimapAt:target(0,{.09,.86})],"sidebar minimap input");
+ check(![c inventoryAt:CGPointMake(440,462)],"old sidebar inventory area is world");
  hud::published={};c.preferences[@"hideHUD"]=@NO;
  recomp::gfx::presented={1600,1200,1600,1200,{0,0,1600,1200}};
  check(bool([c inventoryAt:CGPointMake(440,462)])&&bool([c commandAt:CGPointMake(680,552)]),"restoring HUD restores slot gestures");

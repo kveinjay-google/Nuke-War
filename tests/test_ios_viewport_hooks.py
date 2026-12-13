@@ -15,9 +15,13 @@ class Hooks(unittest.TestCase):
    with self.assertRaises(ValueError):mod.prepare(p)
    self.assertEqual(a.read_text(),original,'invalid cache must not be partially rewritten')
    render='void f_6F6081C0(::recomp::Ctx& c) {\n original_render(c);\n}\n'
-   b.write_text(render);table=p/'functions.cpp';table.write_text('{0x6F39C090, f_6F39C090}, {0x6F6081C0, f_6F6081C0}')
+   resolve="void f_6F6058F0(::recomp::Ctx& c) { original_resolve(c); }\n"
+   grid="void f_6F606770(::recomp::Ctx& c) { original_set_point(c); }\n"
+   b.write_text(render+resolve+grid);table=p/'functions.cpp';table.write_text('{0x6F39C090, f_6F39C090}, {0x6F6081C0, f_6F6081C0}')
    mod.prepare(p);mod.prepare(p)
    self.assertEqual(a.read_text(),original.replace('void f_6F39C090(', 'void f_6F39C090_lifted('))
-   self.assertEqual(b.read_text(),render.replace('void f_6F6081C0(', 'void f_6F6081C0_lifted('))
+   self.assertEqual(b.read_text(),render.replace('void f_6F6081C0(', 'void f_6F6081C0_lifted(')+
+                    resolve.replace('void f_6F6058F0(', 'void f_6F6058F0_lifted(')+
+                    grid.replace('void f_6F606770(', 'void f_6F606770_lifted('))
    self.assertEqual(table.read_text(),'{0x6F39C090, f_6F39C090}, {0x6F6081C0, f_6F6081C0}')
 if __name__=='__main__':unittest.main()

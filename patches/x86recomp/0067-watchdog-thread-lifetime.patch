@@ -1,0 +1,57 @@
+--- a/src/runtime/watchdog.cpp
++++ b/src/runtime/watchdog.cpp
+@@ -7,6 +7,7 @@
+ #include <unistd.h>
+ 
+ #include <atomic>
++#include <algorithm>
+ #include <chrono>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -43,6 +44,19 @@
+ 
+ std::mutex g_mu;
+ std::vector<HostThread> g_threads;
++// pthread_t is invalid once a joined thread has exited on Bionic. Removal
++// runs before host-thread teardown and serializes with signal delivery.
++struct ThreadRegistration {
++  bool active = false;
++  ~ThreadRegistration() {
++    if (!active) return;
++    std::lock_guard<std::mutex> lock(g_mu);
++    std::erase_if(g_threads, [](const HostThread& thread) {
++      return pthread_equal(thread.th, pthread_self());
++    });
++  }
++};
++thread_local ThreadRegistration t_registration;
+ std::atomic<int64_t> g_beat{0};  // steady-clock ms of the last heartbeat
+ std::atomic<int64_t> g_frame{0};  // ... and of the last presented frame
+ std::atomic<bool> g_active{true};  // the game presents only while active
+@@ -90,12 +104,10 @@
+   std::snprintf(buf, sizeof buf, "%s hang dump: %s for %.1f s\n",
+                 Game().id.c_str(), what, stalled);
+   WriteAll(fd, buf);
+-  std::vector<HostThread> threads;
+-  {
+-    std::lock_guard<std::mutex> l(g_mu);
+-    threads = g_threads;
+-  }
+-  for (const HostThread& t : threads) {
++  // Keep registration removal blocked until the signal/response completes.
++  // Copying pthread_t values here permits exit between copy and pthread_kill.
++  std::lock_guard<std::mutex> lock(g_mu);
++  for (const HostThread& t : g_threads) {
+     std::snprintf(buf, sizeof buf, "\n=== thread %s (guest tid %04X) ===\n",
+                   t.name.c_str(), t.tid);
+     WriteAll(fd, buf);
+@@ -163,7 +175,9 @@
+ 
+ void RegisterGuestHostThread(const char* name, unsigned tid) {
+   std::lock_guard<std::mutex> l(g_mu);
++  if (t_registration.active) return;
+   g_threads.push_back({pthread_self(), name, tid});
++  t_registration.active = true;
+ }
+ 
+ void WatchdogHeartbeat() { g_beat.store(NowMs()); }

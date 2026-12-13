@@ -1,0 +1,44 @@
+--- a/src/runtime/hle/lan_peers.h
++++ b/src/runtime/hle/lan_peers.h
+@@ -7,6 +7,7 @@
+ #include <cstdint>
+ #include <string>
+ #include <vector>
++#include <mutex>
+ namespace recomp::hle {
+ inline bool ParseLanPeers(const char* text, std::vector<uint32_t>& result) {
+   result.clear();
+@@ -32,4 +33,20 @@
+   } while (at <= input.size());
+   return true;
+ }
++// Shared by the native platform adapter and the guest socket transport.
++// Refreshes never mutate process environment while worker threads read it.
++inline std::mutex g_discovered_lan_mutex;
++inline std::vector<uint32_t> g_discovered_lan_peers;
++inline bool SetDiscoveredLanPeers(const char* text) {
++  std::vector<uint32_t> parsed;
++  if (!ParseLanPeers(text, parsed)) return false;
++  std::lock_guard<std::mutex> lock(g_discovered_lan_mutex);
++  g_discovered_lan_peers = std::move(parsed);
++  return true;
+ }
++inline std::vector<uint32_t> DiscoveredLanPeers() {
++  std::lock_guard<std::mutex> lock(g_discovered_lan_mutex);
++  return g_discovered_lan_peers;
++}
++
++}
+--- a/src/runtime/hle/shell_net.cpp
++++ b/src/runtime/hle/shell_net.cpp
+@@ -550,6 +550,10 @@
+   if (to && a.sin_addr.s_addr == INADDR_BROADCAST) {
+     std::vector<uint32_t> peers;
+     if (!ParseLanPeers(std::getenv("REFROZEN_LAN_PEERS"), peers)) return WsaFail(10022);
++    for (uint32_t peer : DiscoveredLanPeers()) {
++      if (peers.size() == 16) break;
++      if (std::find(peers.begin(), peers.end(), peer) == peers.end()) peers.push_back(peer);
++    }
+     if (!peers.empty()) {
+       for (uint32_t peer : peers) {
+         a.sin_addr.s_addr = peer;

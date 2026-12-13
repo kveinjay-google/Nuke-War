@@ -1,0 +1,149 @@
+--- a/src/runtime/hle/user32_input.cpp
++++ b/src/runtime/hle/user32_input.cpp
+@@ -326,7 +326,8 @@
+   return atoms[n] = next++;
+ }
+ 
+-// Cursors and icons: opaque handles; the visible cursor is SDL's.
++// Cursor/icon handles are opaque. SetCursor(NULL) hides the host arrow so
++// software-rendered game cursors remain the only pointer in the client.
+ HLE("user32.dll", LoadCursorA, 2) { return 0x00010000u | (Arg(c, 1) & 0xFFFF); }
+ HLE("user32.dll", LoadIconA, 2) { return 0x00020000u | (Arg(c, 1) & 0xFFFF); }
+ 
+@@ -351,10 +352,7 @@
+   return next += 0x10;
+ }
+ HLE("user32.dll", SetCursor, 1) {
+-  static uint32_t cur = 0;
+-  uint32_t old = cur;
+-  cur = Arg(c, 0);
+-  return old;
++  return SetGuestCursor(Arg(c, 0));
+ }
+ 
+ HLE("user32.dll", MessageBeep, 1) { return 1; }
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -25,6 +25,7 @@
+ #include <vector>
+ 
+ #include "runtime/display.h"
++#include "runtime/cursor.h"
+ #include "runtime/hle/hle.h"
+ #include "runtime/hle/input_state.h"
+ #include "runtime/hle/kernel32_state.h"
+@@ -170,7 +171,10 @@
+ uint32_t g_next_hwnd = 0x00010010;
+ uint16_t g_next_atom = 0xC100;
+ uint32_t g_focus = 0, g_active = 0;
+-int g_cursor_count = 0;  // ShowCursor display counter
++std::atomic<int> g_cursor_count{0};  // ShowCursor display counter
++std::atomic<uint32_t> g_cursor_handle{0};
++std::atomic<bool> g_cursor_selected{false};
++std::atomic<bool> g_software_cursor{false};
+ int32_t g_mouse_x = 0, g_mouse_y = 0;  // screen coordinates
+ // The host pointer over the game window, in client (mode) coordinates;
+ // valid while g_pointer_inside. Written on the main thread.
+@@ -1474,6 +1478,54 @@
+ 
+ }  // namespace
+ 
++// SDL cursor visibility is process-wide. Apply guest requests only over a live,
++// active game client; keep the desktop/window decorations usable on focus loss.
++// Guest HLE calls may run on workers, so only this main-thread pump touches SDL.
++void ApplyHostCursor() {
++  if (!g_sdl_up || !OnMainThread() || Background()) return;
++  SDL_Window* focus = SDL_GetMouseFocus();
++  bool owns = false;
++  {
++    std::lock_guard<std::recursive_mutex> lock(g_mu);
++    for (const auto& [hwnd, window] : g_windows)
++      if (focus && focus == window.sdl && !window.destroyed) owns = true;
++  }
++  owns = owns && SDL_GetKeyboardFocus() == focus;
++  const bool visible = !owns || (!g_software_cursor.load() && g_cursor_count.load() >= 0 &&
++      (!g_cursor_selected.load() || g_cursor_handle.load() != 0));
++  if (SDL_CursorVisible() != visible) {
++    if (visible) SDL_ShowCursor();
++    else SDL_HideCursor();
++  }
++  // Record policy transitions too: SDL relative mode can already hide the
++  // cursor, so the absence of a visibility API call alone proves nothing.
++  static bool logged = false, lastVisible = true, lastOwns = false, lastSelected = false;
++  static uint32_t lastHandle = 0;
++  static int lastCount = 0;
++  const auto handle = g_cursor_handle.load();
++  const int count = g_cursor_count.load();
++  const bool selected = g_cursor_selected.load();
++  if (!logged || visible != lastVisible || owns != lastOwns ||
++      selected != lastSelected || handle != lastHandle || count != lastCount) {
++    std::fprintf(stderr, "user32: host cursor=%s guest=%08X count=%d owns=%d selected=%d\n",
++                 visible ? "visible" : "hidden", handle, count, owns, selected);
++    logged = true; lastVisible = visible; lastOwns = owns;
++    lastSelected = selected; lastHandle = handle; lastCount = count;
++  }
++}
++
++void SetSoftwareCursor(bool enabled) {
++  g_software_cursor = enabled;
++  ApplyHostCursor();
++}
++
++uint32_t SetGuestCursor(uint32_t cursor) {
++  const uint32_t previous = g_cursor_handle.exchange(cursor);
++  g_cursor_selected = true;
++  ApplyHostCursor();
++  return previous;
++}
++
+ void PumpHostEvents() {
+   if (!g_sdl_up || !OnMainThread()) return;
+   stall::Scope timing(stall::kPump);
+@@ -1500,6 +1552,7 @@
+   PumpNativeTargetTap();
+   InjectTestFocus();
+   InjectTestInput();
++  ApplyHostCursor();
+   WatchdogHeartbeat();
+ }
+ 
+@@ -2793,14 +2846,9 @@
+ // ---- cursor ------------------------------------------------------------------------
+ 
+ HLE("user32.dll", ShowCursor, 1) {
+-  g_cursor_count += Arg(c, 0) ? 1 : -1;
+-  if (g_sdl_up && !Background()) {
+-    if (g_cursor_count >= 0)
+-      SDL_ShowCursor();
+-    else
+-      SDL_HideCursor();
+-  }
+-  return uint32_t(g_cursor_count);
++  const int count = Arg(c, 0) ? ++g_cursor_count : --g_cursor_count;
++  ApplyHostCursor();
++  return uint32_t(count);
+ }
+ 
+ // Some games re-centre the pointer every frame and move their own cursor
+--- a/src/runtime/hle/user32_window.h
++++ b/src/runtime/hle/user32_window.h
+@@ -28,6 +28,9 @@
+ 
+ // Ensures SDL video is initialised (main thread only).
+ void EnsureSdlVideo();
++
++// Thread-safe guest cursor selection; SDL changes are owned by the main pump.
++uint32_t SetGuestCursor(uint32_t cursor);
+ 
+ // Pumps SDL events into the guest message queues. Main thread only;
+ // called from PeekMessage/GetMessage and long waits.
+--- /dev/null
++++ b/src/runtime/cursor.h
+@@ -0,0 +1,7 @@
++#pragma once
++namespace recomp {
++// For titles which draw their own cursor. Main-thread event pumping applies
++// this policy only over an active live client, restoring the desktop on leave.
++// Kept outside GameConfig to preserve the generated module's Process layout.
++void SetSoftwareCursor(bool enabled);
++}

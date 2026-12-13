@@ -1,0 +1,20 @@
+# Keep original generated input immutable; all platforms use identical repairs.
+function(nukewar_font_atlas target generated)
+  get_filename_component(root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
+  find_program(font_atlas_python python3 REQUIRED NO_CMAKE_FIND_ROOT_PATH)
+  get_target_property(sources ${target} SOURCES)
+  foreach(module 174 175)
+    set(input "${generated}/gen_game_${module}.cpp")
+    set(output "${CMAKE_CURRENT_BINARY_DIR}/font-atlas/gen_game_${module}.cpp")
+    list(FIND sources "${input}" index)
+    if(index EQUAL -1)
+      message(FATAL_ERROR "Font atlas source missing from ${target}: ${input}")
+    endif()
+    list(REMOVE_ITEM sources "${input}")
+    add_custom_command(OUTPUT "${output}"
+      COMMAND "${font_atlas_python}" "${root}/scripts/font_atlas.py" "${module}" "${input}" "${output}"
+      DEPENDS "${input}" "${root}/scripts/font_atlas.py" VERBATIM)
+    list(APPEND sources "${output}")
+  endforeach()
+  set_property(TARGET ${target} PROPERTY SOURCES "${sources}")
+endfunction()

@@ -1,6 +1,16 @@
 // Executes the production UIKit overlay; SDL/guest boundaries are supplied by
 // Stubs.cpp. No guest/game simulation is claimed by this layout-only harness.
 #import "TouchControls.mm"
+#include "GameCheats.h"
+#ifdef RF_TEST_SETTINGS_PAGES
+#import <AudioToolbox/AudioToolbox.h>
+static std::vector<SystemSoundID> cheatSoundRequests;
+// Inspect the public audio boundary without making the UI fixture audible.
+extern "C" void AudioServicesPlaySystemSound(SystemSoundID sound){cheatSoundRequests.push_back(sound);}
+#endif
+#ifdef RF_POPUP_PRODUCTION_BRIDGE
+#include "runtime/hle/native_command_event.h"
+#endif
 #ifdef RF_TEST_TEXT_INTERACTION
 #import <objc/runtime.h>
 // XCTest's synthesized typing exposes a simulator HID keyboard. Explicitly
@@ -13,6 +23,12 @@ static id FixtureNoHardwareKeyboard(id,SEL){return nil;}
 static bool fixtureKeyboard=false,fixtureMouse=false;
 static id FixtureKeyboard(id,SEL){static NSObject* keyboard=[NSObject new];return fixtureKeyboard?keyboard:nil;}
 static NSArray* FixtureMice(id,SEL){static NSArray* mice=@[[NSObject new]];return fixtureMouse?mice:@[];}
+static IMP fixtureLayout;
+static unsigned fixtureLayoutCalls;
+static void CountLayout(id view,SEL selector){
+ ++fixtureLayoutCalls;
+ reinterpret_cast<void(*)(id,SEL)>(fixtureLayout)(view,selector);
+}
 #endif
 namespace layout_test {
 extern std::shared_ptr<const refrozen::ios::popup::Snapshot> frame;
@@ -21,6 +37,9 @@ extern bool enabled;
 extern bool liveWindow;
 extern std::vector<SDL_Event> keyEdges;
 extern std::vector<SDL_Event> inputEvents;
+extern bool teleportReady,teleportActive,teleportOK;
+extern unsigned teleportArms,teleportTargets;extern popup::Point teleportPoint;
+extern unsigned portalCalls;extern uint32_t portalWindow;extern bool portalOK;
 extern unsigned motionCalls;extern popup::Point motionVector;
 extern int queuedButton;extern unsigned queuedSlot,queueCalls;
 extern std::shared_ptr<const refrozen::ios::popup::Snapshot> queuedFrame;
@@ -28,9 +47,12 @@ extern std::optional<popup::Point> queuedAim;
 #ifdef RF_TEST_HARDWARE_REFRESH
 extern void* refreshWindow;
 extern bool refreshMap;
+extern bool refreshUserControl;
 #endif
 #ifdef RF_POPUP_PRODUCTION_BRIDGE
 void prepare();void inventory();void pick();void present();void dispatch();
+void presentHero();
+extern unsigned relocations;extern float relocatedX,relocatedY;
 extern std::map<uint32_t,uint32_t> memory;
 extern unsigned clicks;extern uint64_t now;extern int originalButton;
 extern unsigned targetTaps;extern float targetX,targetY;
@@ -58,6 +80,11 @@ extern unsigned targetTaps;extern float targetX,targetY;
 @implementation TestPaletteHold
 - (CGPoint)locationInView:(UIView*)view{return self.dropPoint;}
 @end
+@interface TestEditTap:UITapGestureRecognizer
+@end
+@implementation TestEditTap
+- (UIGestureRecognizerState)state{return UIGestureRecognizerStateRecognized;}
+@end
 // UITouch delivery is doubled; production gesture methods and bridge execute.
 @interface TestFinger:UITouch
 @property(nonatomic) CGPoint point;
@@ -69,6 +96,12 @@ extern unsigned targetTaps;extern float targetX,targetY;
 @end
 @interface TestControls:RFControls
 @property(nonatomic) unsigned gestureOutputs;
+@property(nonatomic) unsigned fullLayoutCount;
+@property(nonatomic) unsigned reservedProjectionCount;
+@property(nonatomic) unsigned reservedQueryCount;
+@property(nonatomic) unsigned inventoryRefreshCount;
+@property(nonatomic) unsigned movementRefreshCount;
+@property(nonatomic) BOOL countingReserved;
 @property(nonatomic) BOOL useFixtureInsets;
 @property(nonatomic) UIEdgeInsets fixtureInsets;
 @end
@@ -83,6 +116,17 @@ static std::vector<Output> gestureTrace;
 - (void)setState:(UIGestureRecognizerState)state {self.fixtureState=state;}
 @end
 @implementation TestControls
+- (std::vector<refrozen::ios::Rect>)reservedControlRects {
+ ++self.reservedQueryCount;
+ self.countingReserved=YES;auto result=[super reservedControlRects];self.countingReserved=NO;return result;
+}
+- (void)updateInventoryActions:(BOOL)enabled {++self.inventoryRefreshCount;[super updateInventoryActions:enabled];}
+- (void)updateHeroMovement {++self.movementRefreshCount;[super updateHeroMovement];}
+- (CGPoint)portraitPoint:(popup::Point)point {
+ if(self.countingReserved)++self.reservedProjectionCount;
+ return [super portraitPoint:point];
+}
+- (void)layoutSubviews {++self.fullLayoutCount;[super layoutSubviews];}
 - (UIEdgeInsets)safeAreaInsets {return self.useFixtureInsets?self.fixtureInsets:[super safeAreaInsets];}
 - (void)outputs:(const std::vector<Output>&)outputs {self.gestureOutputs+=outputs.size();gestureTrace.insert(gestureTrace.end(),outputs.begin(),outputs.end());[super outputs:outputs];}
 @end
@@ -111,7 +155,8 @@ static void CheckSettingsSurfaces(RFControls* controls){
   Check(button.layer.borderWidth<=1&&button.layer.shadowOpacity==0,@"settings rows use thin borders without heavy shadows");
   Check(button.layer.cornerRadius<=8,@"settings rows keep restrained corners");
  }
- Check(rows>=6,@"settings surface check includes navigation and options");
+ Check(rows>=1,@"settings surface check includes options");
+ Check(controls.settingsNavigation.subviews.count>=7,@"all settings categories have navigation");
  UIButton* tab=(UIButton*)Find(controls.panel,[NSString stringWithFormat:@"rf.touch.settings.tab.%ld",(long)controls.settingsPage]);
  Check(tab.selected&&CGColorEqualToColor([tab titleColorForState:UIControlStateSelected].CGColor,[controls accent].CGColor),@"selected settings tab retains race accent without thick border");
 }
@@ -121,8 +166,16 @@ static void CheckPopupTargets(RFControls* controls,UIWindow* window){
  Check(controls.commandPopup.chromeRace==[controls race],@"popup frame uses player racial material");
  unsigned count=0;
  for(UIButton* button in controls.commandPopup.subviews){
-  if(button.hidden)continue;
+  if(button.hidden||button.tag<0)continue;
   CheckRoundArtwork([button imageForState:UIControlStateNormal]);
+  Check(Contains(controls.commandPopup.bounds,button.frame),@"command cell fits painted panel");
+  UILabel* name=(UILabel*)[button viewWithTag:9101];
+  UILabel* costs=(UILabel*)[button viewWithTag:9102];
+  Check(name.text.length>0&&costs.attributedText.length>0,@"command name and resource costs visible");
+  Check(Contains(button.bounds,button.imageView.frame)&&Contains(button.bounds,name.frame)&&Contains(button.bounds,costs.frame),@"command artwork and labels stay inside cell");
+  Check(CGRectGetMaxY(button.imageView.frame)<=name.frame.origin.y&&CGRectGetMaxY(name.frame)<=costs.frame.origin.y,@"command artwork title and cost do not overlap");
+  CGSize measured=[costs sizeThatFits:costs.bounds.size];
+  Check(measured.height<=costs.bounds.size.height+.5,@"two resource lines fit without clipping");
   CGPoint point=[button convertPoint:CGPointMake(CGRectGetMidX(button.bounds),CGRectGetMidY(button.bounds)) toView:window];
   Check([window hitTest:point withEvent:nil]==button,@"popup command blocked by another view");
   const auto before=layout_test::queueCalls;
@@ -163,11 +216,32 @@ static void Screen(UIView* view,NSString* name){
  UIImage* image=[renderer imageWithActions:^(UIGraphicsImageRendererContext* ctx){[view drawViewHierarchyInRect:view.bounds afterScreenUpdates:YES];}];
  [UIImagePNGRepresentation(image) writeToFile:[NSHomeDirectory() stringByAppendingFormat:@"/Documents/%@.png",name] atomically:YES];
 }
+// Measure the opaque silhouette within a concentric disc to exclude faint
+// atlas bleed and corner fragments. Pixel coordinates are relative to center.
+static CGPoint ChromeCenter(UIImage* art, double radius){
+ constexpr int side=128;
+ uint8_t pixels[side*side*4]{};
+ CGColorSpaceRef color=CGColorSpaceCreateDeviceRGB();
+ CGContextRef ctx=CGBitmapContextCreate(pixels,side,side,8,side*4,color,kCGImageAlphaPremultipliedLast);
+ CGContextDrawImage(ctx,CGRectMake(0,0,side,side),art.CGImage);
+ CGContextRelease(ctx);CGColorSpaceRelease(color);
+ double sx=0,sy=0;unsigned count=0;
+ for(int y=0;y<side;++y)for(int x=0;x<side;++x){
+  const double dx=x+.5-side/2,dy=y+.5-side/2;
+  if(dx*dx+dy*dy<radius*radius&&pixels[(y*side+x)*4+3]>=220){sx+=dx;sy+=dy;++count;}
+ }
+ Check(count>4000,@"painted joystick component has a substantial silhouette");
+ return CGPointMake(sx/count,sy/count);
+}
 // Expected order comes from the art brief, not from the implementation table.
 static void CheckTouchArt(RFControls* controls){
  UIImage* chrome=[UIImage imageWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"TouchChrome-v3" ofType:@"png" inDirectory:@"TouchArt"]];
  Check(chrome&&CGImageGetWidth(chrome.CGImage)==1086&&CGImageGetHeight(chrome.CGImage)==1448,@"inspected full-system chrome sheet packaged");
  for(int race=0;race<4;++race){
+  const CGPoint base=ChromeCenter(RFTouchChromeArtwork(race,0),62);
+  const CGPoint thumb=ChromeCenter(RFTouchChromeArtwork(race,1),54);
+  Check(hypot(base.x,base.y)<.8,@"painted joystick well is centered in its control");
+  Check(hypot(thumb.x,thumb.y)<.8,@"painted joystick thumb is centered in its control");
   RFJoystickButton* stick=[RFJoystickButton buttonWithType:UIButtonTypeCustom];stick.frame=CGRectMake(0,0,128,128);stick.artworkRace=race;stick.displacement=CGPointMake(.5,-.25);
   UIGraphicsImageRenderer* renderer=[[UIGraphicsImageRenderer alloc]initWithSize:stick.bounds.size];
   UIImage* actual=[renderer imageWithActions:^(UIGraphicsImageRendererContext*){[stick drawRect:stick.bounds];}];
@@ -266,6 +340,18 @@ static void CheckTouchArt(RFControls* controls){
   RFJoystickButton* liveStick=(RFJoystickButton*)controls.buttons[@"joystick"];
   Check([controls.status.textColor isEqual:[controls accent]],@"editor status follows racial accent");
   Check([liveStick backgroundImageForState:UIControlStateNormal]==nil&&liveStick.layer.cornerRadius==liveStick.bounds.size.width/2,@"live joystick keeps round painted well without rectangular button chrome");
+  for(NSNumber* heroMode in @[@NO,@YES]){
+   controls.heroJoystickAvailable=heroMode.boolValue;
+   [controls setNeedsLayout];[controls layoutIfNeeded];
+   Check([liveStick titleForState:UIControlStateNormal].length==0,@"live joystick has no visible caption in either mode");
+   Check([liveStick.accessibilityLabel isEqual:[controls text:heroMode.boolValue?@"英雄移动":@"镜头"]],@"joystick accessibility label describes current mode");
+  }
+  controls.heroJoystickAvailable=NO;[controls setNeedsLayout];[controls layoutIfNeeded];
+  RFActionButton* reserveStick=nil;
+  for(UIView* view in controls.paletteScroll.subviews){
+   if([view isKindOfClass:RFActionButton.class]&&[((RFActionButton*)view).actionID isEqual:@"joystick"])reserveStick=(RFActionButton*)view;
+  }
+  Check([[reserveStick titleForState:UIControlStateNormal] isEqual:[controls text:@"摇杆"]],@"reserve palette retains a localized joystick name");
   Check([controls.palette isKindOfClass:RFChromePanel.class]&&((RFChromePanel*)controls.palette).chromeRace==race,@"actual editor palette uses racial panel chrome");
   Screen(controls,[NSString stringWithFormat:@"touch-system-race-%ld",(long)race]);
   UIGraphicsImageRenderer* renderer=[[UIGraphicsImageRenderer alloc]initWithSize:controls.palette.bounds.size];UIImage* preview=[renderer imageWithActions:^(UIGraphicsImageRendererContext* ctx){[controls.palette.layer renderInContext:ctx.CGContext];}];
@@ -276,7 +362,7 @@ static void CheckTouchArt(RFControls* controls){
   Check([controls.panel isKindOfClass:RFChromePanel.class]&&((RFChromePanel*)controls.panel).chromeRace==race,@"settings panel uses matching racial material");
   CheckSettingsSurfaces(controls);
   Screen(controls,[NSString stringWithFormat:@"touch-settings-race-%ld",(long)race]);
-  for(int page=1;page<5;++page){
+  for(int page=1;page<7;++page){
    controls.settingsPage=page;[controls buildSettings];[controls layoutIfNeeded];CheckSettingsSurfaces(controls);
    if(page==1)Screen(controls,[NSString stringWithFormat:@"touch-options-race-%ld",(long)race]);
   }
@@ -299,6 +385,11 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
  CGColorSpaceRef space=CGColorSpaceCreateDeviceRGB();CGContextRef ctx=CGBitmapContextCreate(pixels->data(),f->width,f->height,8,f->width*4,space,CGBitmapInfo(kCGBitmapByteOrder32Little)|CGBitmapInfo(kCGImageAlphaNoneSkipFirst));
  CGContextDrawImage(ctx,CGRectMake(0,0,f->width,f->height),crop);CGContextRelease(ctx);CGColorSpaceRelease(space);CGImageRelease(crop);
  for(unsigned i=0;i<12;++i){NSArray* r=record[@"cells"][i];auto& cell=f->state.cells[i];cell.rect={[r[0] doubleValue],[r[1] doubleValue],[r[2] doubleValue],[r[3] doubleValue]};cell.visible=1;cell.words[10]=i+1;cell.command[0]=0x6F93C8A4;}
+ for(unsigned i=0;i<12;++i){
+  const bool english=[NSLocale.preferredLanguages.firstObject hasPrefix:@"en"];
+  f->commands[i].name=english?"Summon Ancient of Wonders":"召唤奇迹古树";
+  f->commands[i].costs={12345,6789,125,10};
+ }
  if(NSArray* occupied=record[@"occupied"]){for(unsigned i=0;i<12;++i)if(![occupied containsObject:@(i)]){f->state.cells[i].visible=0;f->state.cells[i].words[10]=0;}}
  return f;
 }
@@ -399,14 +490,34 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
  Method mice=class_getClassMethod(GCMouse.class,@selector(mice));
  IMP savedKeyboard=method_setImplementation(keyboard,reinterpret_cast<IMP>(FixtureKeyboard));
  IMP savedMice=method_setImplementation(mice,reinterpret_cast<IMP>(FixtureMice));
+ Method layout=class_getInstanceMethod(RFControls.class,@selector(layoutSubviews));
+ fixtureLayout=method_setImplementation(layout,reinterpret_cast<IMP>(CountLayout));
  @try {
   [NSUserDefaults.standardUserDefaults removeObjectForKey:kPreferences];
   installed=true;overlays=[NSMutableDictionary dictionary];
   layout_test::refreshWindow=(__bridge void*)self.window;layout_test::liveWindow=true;
-  layout_test::refreshMap=true;fixtureKeyboard=false;fixtureMouse=false;
+  layout_test::refreshMap=true;layout_test::refreshUserControl=true;fixtureKeyboard=false;fixtureMouse=false;
   Refresh();RFControls* c=overlays[@1];[c layoutIfNeeded];
   c.preferences[@"language"]=[NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"]?@"zh":@"en";
   Check(c&&c.gameplayVisible&&!c.hidden&&!c.gear.hidden&&c.gameGesture.enabled,@"refresh creates active map controls and gesture");
+  const auto warmLayouts=fixtureLayoutCalls;
+  for(unsigned i=0;i<12;++i){Refresh();[c layoutIfNeeded];}
+  result[@"idle_refresh_layouts"]=@(fixtureLayoutCalls-warmLayouts);
+  Check(fixtureLayoutCalls==warmLayouts,@"unchanged periodic refresh leaves control layout clean");
+  layout_test::keyEdges.clear();[c sendKey:SDL_SCANCODE_LCTRL down:YES];
+  layout_test::refreshUserControl=false;Refresh();[c layoutIfNeeded];
+  Check(c.hidden&&!c.gameplayVisible&&c.gameGesture.enabled,@"cinematic hides shortcuts while retaining the skip gesture surface");
+  Check(layout_test::keyEdges.size()==2&&layout_test::keyEdges[1].type==SDL_EVENT_KEY_UP,@"cinematic transition releases held input");
+  layout_test::refreshUserControl=true;Refresh();[c layoutIfNeeded];
+  Check(!c.hidden&&c.gameplayVisible&&!c.gear.hidden,@"user control restoration reactivates map shortcuts");
+  const auto beforeProjection=fixtureLayoutCalls;
+  const auto savedPresentation=layout_test::presentation;
+  layout_test::presentation.rect.top+=layout_test::presentation.out_h/8;
+  const CGFloat gearTop=CGRectGetMinY(c.gear.frame);
+  Refresh();[c layoutIfNeeded];
+  Check(fixtureLayoutCalls==beforeProjection+1&&CGRectGetMinY(c.gear.frame)>gearTop,@"presentation change moves settings below the upkeep strip");
+  layout_test::presentation=savedPresentation;
+  Refresh();[c layoutIfNeeded];
   for(unsigned mode: {1u,2u,3u,0u}){
    // A connection transition must release a held key before shortcuts vanish.
    layout_test::keyEdges.clear();[c sendKey:SDL_SCANCODE_LCTRL down:YES];
@@ -440,7 +551,7 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
  @finally {
   installed=false;layout_test::refreshWindow=nullptr;layout_test::liveWindow=false;
   for(RFControls* c in overlays.allValues){[c releaseInputs];[c.gameGesture.view removeGestureRecognizer:c.gameGesture];[c removeFromSuperview];}
-  [overlays removeAllObjects];method_setImplementation(keyboard,savedKeyboard);method_setImplementation(mice,savedMice);
+  [overlays removeAllObjects];method_setImplementation(keyboard,savedKeyboard);method_setImplementation(mice,savedMice);method_setImplementation(layout,fixtureLayout);
  }
  [self writeResult:result];
 }
@@ -619,12 +730,102 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
   Check(c.heroDock&&!c.heroDock.hidden,@"single selected hero automatically exposes real ability dock");
   Check(!c.commandPopup,@"hero dock avoids duplicate overhead grid");
   Check(c.heroDock.buttons.count==4,@"hero dock retains four available original skill slots");
+  // A stable display tick must not invalidate the entire control tree. Reordering
+  // hero/utility siblings used to oscillate on every tick and layout callback.
+  for(unsigned i=0;i<4;++i){[c updateCommandPopup];[c layoutIfNeeded];}
+  const unsigned stableLayouts=c.fullLayoutCount;
+  portraits::Snapshot protectedUI;protectedUI.ui=0x1000;protectedUI.born=portraits::now();
+  protectedUI.frames[0]={0x2000,{.04,.14,.10,.22}};portraits::publish(protectedUI);
+  [c updateCommandPopup];[c layoutIfNeeded];
+  const unsigned stableProjections=c.reservedProjectionCount;
+  const unsigned protectedLayouts=c.fullLayoutCount;
+  for(unsigned i=0;i<120;++i){protectedUI.born=portraits::now();portraits::publish(protectedUI);[c updateCommandPopup];[c layoutIfNeeded];}
+  result[@"stable_120_reserved_projections"]=@(c.reservedProjectionCount-stableProjections);
+  Check(c.reservedProjectionCount==stableProjections,@"stable portrait geometry avoids repeated reserved projections");
+  Check(c.fullLayoutCount==protectedLayouts,@"stable protected portraits do not relayout all controls");
+  const auto oldPresentation=layout_test::presentation;const auto oldHUD=hud::current();
+  const auto oldTop=hud::consoleTop.load();
+  auto reserve=[&]{return [c reservedControlRects];};
+  auto beforeReserve=reserve();unsigned beforeProjection=c.reservedProjectionCount;
+  protectedUI.frames[0].rect.left+=.02;protectedUI.frames[0].rect.right+=.02;portraits::publish(protectedUI);
+  auto movedReserve=reserve();
+  Check(movedReserve[1].x>beforeReserve[1].x&&c.reservedProjectionCount>beforeProjection,@"relocated portrait invalidates reserved geometry");
+  beforeProjection=c.reservedProjectionCount;++protectedUI.frames[0].object;portraits::publish(protectedUI);reserve();
+  Check(c.reservedProjectionCount>beforeProjection,@"replaced portrait identity invalidates reserved geometry");
+  beforeProjection=c.reservedProjectionCount;++protectedUI.ui;portraits::publish(protectedUI);reserve();
+  Check(c.reservedProjectionCount>beforeProjection,@"new map UI invalidates reserved geometry");
+  portraits::publish({});auto stalledReserve=reserve();beforeProjection=c.reservedProjectionCount;reserve();
+  Check(stalledReserve[1].x==movedReserve[1].x&&c.reservedProjectionCount==beforeProjection,@"stalled portraits retain protection without repeated projections");
+  hud::consoleTop.store(.62);auto lowerConsole=reserve();
+  Check(lowerConsole.back().y<stalledReserve.back().y&&lowerConsole[1].x==stalledReserve[1].x,@"console boundary changes during a portrait stall");
+  hud::consoleTop.store(oldTop);portraits::publish(protectedUI);beforeReserve=reserve();
+  c.useFixtureInsets=YES;c.fixtureInsets=UIEdgeInsetsMake(0,24,0,0);auto insetReserve=reserve();
+  Check(insetReserve[0].x==34,@"safe area invalidates reserved geometry");
+  c.useFixtureInsets=NO;beforeReserve=reserve();
+  layout_test::presentation.rect.top+=60;auto projectedReserve=reserve();
+  Check(projectedReserve[1].y>beforeReserve[1].y,@"presentation invalidates reserved geometry");
+  layout_test::presentation=oldPresentation;beforeReserve=reserve();
+  layout_test::presentation.src_w*=2;auto wideReserve=reserve();
+  Check(wideReserve.back().w<beforeReserve.back().w,@"source aspect invalidates native console reservation");
+  layout_test::presentation=oldPresentation;beforeReserve=reserve();
+  const auto oldTransform=c.gameView.transform;c.gameView.transform=CGAffineTransformTranslate(oldTransform,13,7);
+  auto translatedReserve=reserve();
+  Check(std::abs(translatedReserve[1].x-beforeReserve[1].x-13)<.01,@"game view transform invalidates reserved geometry");
+  c.gameView.transform=oldTransform;beforeReserve=reserve();
+  hud::published.active=true;hud::published.sidebar=false;auto hiddenReserve=reserve();
+  Check(hiddenReserve.size()+1==beforeReserve.size(),@"hidden HUD removes native console reservation");
+  hud::published.sidebar=true;hud::published.sidebarBounds={.8,.12,.98,.9};auto sidebarReserve=reserve();
+  Check(sidebarReserve.size()==beforeReserve.size()&&sidebarReserve.back().w<beforeReserve.back().w,@"sidebar bounds invalidate reserved geometry");
+  hud::published.sidebarBounds.left=.7;auto resizedSidebar=reserve();
+  Check(resizedSidebar.back().w>sidebarReserve.back().w,@"sidebar resize invalidates reserved geometry");
+  hud::published=oldHUD;c.gameplayVisible=NO;
+  Check(reserve().size()==1,@"leaving game removes gameplay reservations");
+  c.gameplayVisible=YES;portraits::publish(protectedUI);reserve();
+  // Publishing no portrait clears this fixture for the remaining layout cases.
+  protectedUI.frames={};protectedUI.born=portraits::now();portraits::publish(protectedUI);[c updateCommandPopup];[c layoutIfNeeded];
+  const unsigned restoredLayouts=c.fullLayoutCount;
+  for(unsigned i=0;i<120;++i){[c updateCommandPopup];[c layoutIfNeeded];}
+  Check(c.fullLayoutCount==restoredLayouts&&restoredLayouts>=stableLayouts,@"stable hero ticks do not relayout all controls");
+  Check([c.subviews indexOfObject:c.heroDock]<[c.subviews indexOfObject:c.gear],@"settings stay above live hero skills");
+
+  c.preferences[@"popupWithHUD"]=@YES;c.preferences[@"popupAutoHide"]=@NO;
+  layout_test::frame=Fixture(@"worker");
+  for(unsigned i=0;i<4;++i){[c updateCommandPopup];[c layoutIfNeeded];}
+  Check(c.commandPopup&&!c.commandPopup.hidden,@"worker grid available for stable layout test");
+  const unsigned workerLayouts=c.fullLayoutCount;
+  for(unsigned i=0;i<120;++i){[c updateCommandPopup];[c layoutIfNeeded];}
+  Check(c.fullLayoutCount==workerLayouts,@"stable worker ticks do not relayout all controls");
+  Check([c.subviews indexOfObject:c.commandPopup]<[c.subviews indexOfObject:c.gear],@"settings stay above worker commands");
+  layout_test::frame=hero;[c updateCommandPopup];[c layoutIfNeeded];[c updateCommandPopup];
+  // Independent saved sizes must not invalidate every display tick, nor let
+  // an edit to a non-first button keep its old raster forever.
+  RFHeroSkillDock* cacheDock=c.heroDock;
+  NSArray* savedPositions=cacheDock.positions;
+  NSMutableArray* sized=[savedPositions mutableCopy];
+  for(NSUInteger i=0;i<sized.count;++i){CGRect r=[sized[i] CGRectValue];r.size=CGSizeMake(71+i,71+i);sized[i]=[NSValue valueWithCGRect:r];}
+  cacheDock.positions=sized;
+  auto showCached=[&]{[cacheDock showSnapshot:hero safe:[c safeRect] world:cacheDock.worldDisplay accent:c.accent surface:c.surface];};
+  showCached();UIImage* cached=cacheDock.buttons[0].artwork;UIImage* secondArt=cacheDock.buttons[1].artwork;
+  const auto refreshStart=CACurrentMediaTime();unsigned changedRasters=0;
+  for(int tick=0;tick<120;++tick){UIImage* prior=cacheDock.buttons[0].artwork;showCached();changedRasters+=cacheDock.buttons[0].artwork!=prior;}
+  result[@"hero_120_refresh_ms"]=@((CACurrentMediaTime()-refreshStart)*1000);
+  result[@"hero_120_replaced_first_rasters"]=@(changedRasters);
+  Check(cacheDock.buttons[0].artwork==cached&&cacheDock.buttons[1].artwork==secondArt,@"unchanged hero artwork reused across 120 display ticks");
+  CGRect resized=[sized[1] CGRectValue];resized.size=CGSizeMake(84,84);sized[1]=[NSValue valueWithCGRect:resized];showCached();
+  Check(cacheDock.buttons[0].artwork==cached&&cacheDock.buttons[1].artwork!=secondArt&&cacheDock.buttons[1].artwork.size.width==84,@"only resized hero button rerasterized");
+  auto newer=std::make_shared<popup::Snapshot>(*hero);++newer->id;
+  [cacheDock showSnapshot:newer safe:[c safeRect] world:cacheDock.worldDisplay accent:c.accent surface:c.surface];
+  Check(cacheDock.buttons[0].artwork!=cached,@"fresh hero capture refreshes cooldown artwork");
+  cached=cacheDock.buttons[0].artwork;
+  [cacheDock showSnapshot:newer safe:[c safeRect] world:cacheDock.worldDisplay accent:UIColor.magentaColor surface:c.surface];
+  Check(cacheDock.buttons[0].artwork!=cached,@"hero artwork refreshes on race theme change");
+  cacheDock.positions=savedPositions;[c updateCommandPopup];
   RFJoystickButton* moveStick=(RFJoystickButton*)c.buttons[@"joystick"];
   Check(![c.preferences[@"heroMovement"] boolValue],@"camera stick remains default mode");
   moveStick.displacement=CGPointMake(1,0);[c joystickChanged:moveStick];
   Check(cameraStickSample.load()!=0,@"default mode still moves camera for hero");
   moveStick.displacement=CGPointZero;[c joystickChanged:moveStick];layout_test::frame=hero;[c updateCommandPopup];
-  c.settingsPage=1;[c toggleSettings];[c layoutIfNeeded];
+  [c toggleSettings];c.settingsPage=5;[c buildSettings];[c layoutIfNeeded];
   RFSettingsToggle* heroOption=(RFSettingsToggle*)Find(c.panel,@"rf.touch.option.heroMovement");
   Check(heroOption&&!heroOption.indicator.on,@"hero movement toggle exists and defaults off");
   Check([heroOption.titleLabel.text isEqual:[c text:@"英雄摇杆移动"]],@"hero movement setting uses selected language");
@@ -646,7 +847,7 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
   [aimed touchesCancelled:[NSSet setWithObject:aimFinger] withEvent:nil];
   TestControls* restored=[[TestControls alloc]initWithWindow:nullptr frame:self.window.bounds];
   Check([restored.preferences[@"heroMovement"] boolValue],@"hero movement option persists across overlay creation");
-  c.settingsPage=1;[c toggleSettings];heroOption=(RFSettingsToggle*)Find(c.panel,@"rf.touch.option.heroMovement");
+  [c toggleSettings];c.settingsPage=5;[c buildSettings];heroOption=(RFSettingsToggle*)Find(c.panel,@"rf.touch.option.heroMovement");
   [heroOption sendActionsForControlEvents:UIControlEventTouchUpInside];
   Check(![c.preferences[@"heroMovement"] boolValue],@"settings toggle restores original camera mode");
   [c toggleSettings];layout_test::frame=hero;[c updateCommandPopup];
@@ -687,6 +888,18 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
   [b touchesBegan:[NSSet setWithObject:finger] withEvent:nil];auto other=std::make_shared<popup::Snapshot>(*hero);other->id++;other->state.selection.units[0].generation++;layout_test::frame=other;[c updateCommandPopup];finger.point=CGPointMake(66,20);[b touchesEnded:[NSSet setWithObject:finger] withEvent:nil];Check(layout_test::queueCalls==before,@"selection change invalidates pressed skill");
   layout_test::frame=hero;[c updateCommandPopup];b=c.heroDock.buttons.firstObject;finger.point=CGPointMake(24,20);[b touchesBegan:[NSSet setWithObject:finger] withEvent:nil];[b inspect];[b touchesEnded:[NSSet setWithObject:finger] withEvent:nil];Check(layout_test::queuedButton==0&&layout_test::queueCalls==before+1,@"long press inspects without casting");
   before=layout_test::queueCalls;finger.point=CGPointMake(24,b.bounds.size.height-3);[b touchesBegan:[NSSet setWithObject:finger] withEvent:nil];finger.point=CGPointMake(finger.point.x,finger.point.y+32);[b touchesMoved:[NSSet setWithObject:finger] withEvent:nil];[b touchesEnded:[NSSet setWithObject:finger] withEvent:nil];Check(layout_test::queueCalls==before+1&&layout_test::queuedButton==3,@"lower chevron downward gesture retains autocast");
+  c.preferences[@"skillAutoGesture"]=@"hold";[c updateCommandPopup];b=c.heroDock.buttons.firstObject;
+  before=layout_test::queueCalls;finger.point=CGPointMake(24,20);[b touchesBegan:[NSSet setWithObject:finger] withEvent:nil];
+  [b inspect];finger.point=CGPointMake(66,20);[b touchesMoved:[NSSet setWithObject:finger] withEvent:nil];[b touchesEnded:[NSSet setWithObject:finger] withEvent:nil];
+  Check(layout_test::queueCalls==before+1&&layout_test::queuedButton==3&&c.heroDock.aimView.hidden,@"swapped hero hold autocasts once without reticle or release cast");
+  before=layout_test::queueCalls;finger.point=CGPointMake(24,b.bounds.size.height-3);[b touchesBegan:[NSSet setWithObject:finger] withEvent:nil];finger.point=CGPointMake(finger.point.x,finger.point.y+32);
+  [b touchesMoved:[NSSet setWithObject:finger] withEvent:nil];[b inspect];[b touchesEnded:[NSSet setWithObject:finger] withEvent:nil];
+  Check(layout_test::queueCalls==before+1&&layout_test::queuedButton==0,@"swapped hero chevron inspects once");
+  before=layout_test::queueCalls;finger.point=CGPointMake(24,b.bounds.size.height-3);[b touchesBegan:[NSSet setWithObject:finger] withEvent:nil];finger.point=CGPointMake(finger.point.x,finger.point.y+32);[b touchesEnded:[NSSet setWithObject:finger] withEvent:nil];
+  Check(layout_test::queueCalls==before+1&&layout_test::queuedButton==0,@"final touch position recognizes downward inspection");
+  before=layout_test::queueCalls;finger.point=CGPointMake(24,20);[b touchesBegan:[NSSet setWithObject:finger] withEvent:nil];finger.point=CGPointMake(finger.point.x,finger.point.y+32);[b touchesMoved:[NSSet setWithObject:finger] withEvent:nil];[b touchesEnded:[NSSet setWithObject:finger] withEvent:nil];
+  Check(layout_test::queueCalls==before+1&&layout_test::queuedButton==1&&layout_test::queuedAim,@"swapped mapping preserves downward painting aim");
+  c.preferences[@"skillAutoGesture"]=@"swipe";[c updateCommandPopup];
   for(NSInteger race=0;race<4;++race){c.detectedRace=race;c.preferences[@"race"]=@(race);[c setNeedsLayout];[c layoutIfNeeded];[c updateCommandPopup];CheckRoundArtwork(c.heroDock.buttons.firstObject.artwork);CheckRoundArtwork([c.buttons[@"attack"] backgroundImageForState:UIControlStateNormal]);}
   auto manyHero=std::make_shared<popup::Snapshot>(*hero);manyHero->id+=2;
   for(unsigned i=0;i<12;++i)manyHero->state.cells[i].visible=1;
@@ -728,11 +941,35 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
  [self writeResult:result];
 }
 #endif
+#ifdef RF_TEST_INVENTORY
+#include "InventoryTests.inc"
+#endif
+#ifdef RF_TEST_SETTINGS_PAGES
+#include "SettingsPagesTests.inc"
+#endif
+#ifdef RF_TEST_MENU_CONTROLS
+#include "MenuControlsTests.inc"
+#endif
+#ifdef RF_TEST_DISPLAY_REFRESH
+#include "DisplayRefreshTests.inc"
+#endif
 - (BOOL)application:(UIApplication*)application didFinishLaunchingWithOptions:(NSDictionary*)options {
  self.window=[[UIWindow alloc]initWithFrame:UIScreen.mainScreen.bounds];UIViewController* vc=[UIViewController new];vc.view.backgroundColor=[UIColor colorWithRed:.13 green:.19 blue:.17 alpha:1];self.window.rootViewController=vc;[self.window makeKeyAndVisible];
  dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{[self run];});return YES;
 }
 - (void)run {
+#ifdef RF_TEST_DISPLAY_REFRESH
+ [self runDisplayRefresh];return;
+#endif
+#ifdef RF_TEST_INVENTORY
+ [self runInventory];return;
+#endif
+#ifdef RF_TEST_SETTINGS_PAGES
+ [self runSettingsPages];return;
+#endif
+#ifdef RF_TEST_MENU_CONTROLS
+ [self runMenuControls];return;
+#endif
 #ifdef RF_TEST_HERO_SKILLS
  [self runHeroSkills];return;
 #endif
@@ -756,6 +993,11 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
 #endif
  NSMutableDictionary* result=[NSMutableDictionary dictionary];
  @try{
+  Check([RFCommandName("|cffffcc00Build Farm (F)|r") isEqual:@"Build Farm"],@"command title removes colors and hotkey captions");
+  Check([RFCommandName("召唤奇迹古树（A）") isEqual:@"召唤奇迹古树"],@"Chinese command title remains localized");
+  popup::CommandInfo freeCommand;for(auto& cost:freeCommand.costs)cost=0;
+  Check([[RFCommandCosts(freeCommand,YES) string] isEqual:@"No cost"]&&[[RFCommandCosts(freeCommand,NO) string] isEqual:@"无消耗"],@"zero cost command has bilingual caption");
+  Check([[RFCommandCosts(popup::CommandInfo{},YES) string] isEqual:@"—"],@"unavailable cost never displayed as free");
   [NSUserDefaults.standardUserDefaults removeObjectForKey:kPreferences];
   TestControls* c=[[TestControls alloc]initWithWindow:nullptr frame:self.window.bounds];[self.window addSubview:c];c.gameplayVisible=YES;c.preferences[@"language"]=[NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"]?@"zh":@"en";[c startEdit];[c layoutIfNeeded];
   // The art brief calls for original painted commands, not system glyphs.
@@ -763,8 +1005,121 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
   [c emblem:artAttack symbol:[c symbolFor:@"attack"]];
   Check(((UIImageView*)[artAttack viewWithTag:9876]).image==nil,@"painted commands replace generic system glyphs");
   CheckTouchArt(c);result[@"painted_touch_artwork"]=@YES;
-  // New defaults group commands by thumb reach; saved user positions win.
-  [c finishEdit];[c layoutIfNeeded];
+  // Exercise the actual settings controls and rendered stick geometry.
+  [c finishEdit];c.settingsPage=0;[c buildSettings];[c layoutIfNeeded];
+  UISlider* stickSize=(UISlider*)Find(c.panel,@"rf.touch.joystickScale");
+  UISlider* buttonSize=(UISlider*)Find(c.panel,@"rf.touch.scale");
+  Check(stickSize&&buttonSize&&stickSize.minimumValue==.5&&stickSize.maximumValue==2,@"independent joystick size setting available");
+  double savedStick=[c.preferences[@"joystickScale"] doubleValue],savedScale=[c.preferences[@"scale"] doubleValue];
+  CGFloat attackWidth=c.buttons[@"attack"].bounds.size.width;
+  stickSize.value=1.5;[stickSize sendActionsForControlEvents:UIControlEventValueChanged];[c layoutIfNeeded];
+  double base=[c safeRect].size.height<420?44:52;
+  Check(fabs(c.buttons[@"joystick"].bounds.size.width-base*2.05*1.5)<.01&&c.buttons[@"attack"].bounds.size.width==attackWidth,@"joystick slider resizes actual stick independently");
+  CGFloat stickWidth=c.buttons[@"joystick"].bounds.size.width;
+  buttonSize.value=.75;[buttonSize sendActionsForControlEvents:UIControlEventValueChanged];[c layoutIfNeeded];
+  Check(c.buttons[@"joystick"].bounds.size.width==stickWidth,@"button size leaves actual joystick unchanged");
+  UIButton* layoutEdit=(UIButton*)Find(c.panel,@"rf.touch.edit");
+  UIButton* language=(UIButton*)Find(c.panel,@"rf.touch.language.zh");
+  Check(!CGRectIntersectsRect(stickSize.frame,layoutEdit.frame)&&!CGRectIntersectsRect(layoutEdit.frame,language.frame),@"joystick settings retain spacing");
+  c.preferences[@"joystickScale"]=@(savedStick);c.preferences[@"scale"]=@(savedScale);[c save];
+  [c.panel removeFromSuperview];c.panel=nil;[c setNeedsLayout];[c layoutIfNeeded];
+  result[@"independent_joystick_size"]=@YES;
+  RFActionButton* recall=c.buttons[@"townportal"];
+  Check(recall&&!recall.hidden&&RFTouchBadgeIndex(@"townportal")==8,@"recall button visible with racial home artwork");
+  Check([recall.currentTitle isEqual:[c text:@"回城"]]&&[[c text:@"回城"] isEqual:([c.preferences[@"language"] isEqual:@"zh"]?@"回城":@"Recall")],@"recall localized touch label");
+  c.commandMode=YES;c.forceBoxSelection=YES;
+#ifdef RF_POPUP_PRODUCTION_BRIDGE
+  layout_test::prepare();layout_test::inventory();layout_test::memory[0x32028]=0x73747770;
+  popup::setEnabled(true);layout_test::present();auto recallClicks=layout_test::clicks;
+  c.sdlID=1;[recall sendActionsForControlEvents:UIControlEventTouchUpInside];layout_test::dispatch();
+  Check(layout_test::clicks==recallClicks+1&&layout_test::originalButton==1,@"recall touch uses production inventory queue");
+  popup::setEnabled(false);
+#else
+  auto recallCalls=layout_test::portalCalls;c.sdlID=1;
+  [recall sendActionsForControlEvents:UIControlEventTouchUpInside];
+  Check(layout_test::portalCalls==recallCalls+1&&layout_test::portalWindow==1,@"recall touch reaches queued item use");
+  layout_test::portalOK=false;c.commandMode=YES;c.forceBoxSelection=YES;
+  [recall sendActionsForControlEvents:UIControlEventTouchUpInside];
+  Check(c.commandMode&&c.forceBoxSelection,@"refused recall preserves input mode");
+  layout_test::portalOK=true;[recall sendActionsForControlEvents:UIControlEventTouchUpInside];
+#endif
+  Check(!c.commandMode&&!c.forceBoxSelection,@"recall touch waits for original left target");
+  result[@"town_portal"]=@YES;
+#ifndef RF_POPUP_PRODUCTION_BRIDGE
+  RFActionButton* teleportButton=c.buttons[@"teleport"];
+  Check(teleportButton&&!teleportButton.hidden&&RFTouchBadgeIndex(@"teleport")==16,@"teleport is a separate editable racial button");
+  Check([teleportButton.currentTitle isEqual:[c text:@"传送"]]&&[[c text:@"传送"] isEqual:([c.preferences[@"language"] isEqual:@"zh"]?@"传送":@"Teleport")],@"teleport bilingual label");
+  const auto telePrevious=layout_test::frame;auto teleHero=std::make_shared<popup::Snapshot>();teleHero->hero=true;teleHero->world={0,.05,1,.74};layout_test::frame=teleHero;
+  c.gameView=self.window.rootViewController.view;layout_test::liveWindow=true;
+  layout_test::teleportReady=true;layout_test::teleportOK=true;layout_test::enabled=true;c.sdlID=1;
+  auto arms=layout_test::teleportArms;
+  [teleportButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+  Check(layout_test::teleportActive&&layout_test::teleportArms==arms+1&&!c.commandMode&&!c.forceBoxSelection,@"teleport touch arms without an ordinary command");
+  [c layoutIfNeeded];Check(teleportButton.layer.borderWidth==2&&c.status.text.length>0,@"teleport targeting visible feedback");
+  // An isolated displayed minimap uses the production HUD coordinate mapping.
+  const auto oldHUD=hud::current();hud::Layout teleHUD;teleHUD.active=true;
+  teleHUD.minimap={0,.75,.2,1};teleHUD.mapDestination={.7,.12,.9,.32};{std::lock_guard lock(hud::mutex);hud::published=teleHUD;}
+  CGPoint map=[c portraitPoint:{.8,.2}];size_t edges=layout_test::inputEvents.size();
+  [c outputs:{{Kind::Move,{map.x,map.y}},{Kind::Button,{map.x,map.y},SDL_BUTTON_LEFT,true,true},{Kind::Button,{map.x,map.y},SDL_BUTTON_LEFT,false,true}}];
+  Check(layout_test::teleportActive&&layout_test::inputEvents.size()>edges,@"teleport permits minimap browsing without consuming arm");
+  CGPoint terrain=[c portraitPoint:{.5,.4}];edges=layout_test::inputEvents.size();auto targets=layout_test::teleportTargets;
+  [c outputs:{{Kind::Move,{terrain.x,terrain.y}},{Kind::Button,{terrain.x,terrain.y},SDL_BUTTON_LEFT,true,true},{Kind::Button,{terrain.x,terrain.y},SDL_BUTTON_LEFT,false,true}}];
+  Check(!layout_test::teleportActive&&layout_test::teleportTargets==targets+1&&layout_test::inputEvents.size()==edges&&fabs(layout_test::teleportPoint.x-.5)<1e-6,@"teleport consumes both terrain tap edges exactly once");
+  [teleportButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+  [c outputs:{{Kind::Move,{terrain.x,terrain.y}},{Kind::Button,{terrain.x,terrain.y},SDL_BUTTON_MIDDLE,true},{Kind::Button,{terrain.x,terrain.y},SDL_BUTTON_MIDDLE,false}}];
+  Check(layout_test::teleportActive,@"teleport preserves camera drag");
+  [c.buttons[@"escape"] sendActionsForControlEvents:UIControlEventTouchUpInside];
+  Check(!layout_test::teleportActive,@"teleport cancel exits targeting");
+  [teleportButton sendActionsForControlEvents:UIControlEventTouchUpInside];[c releaseInputs];
+  Check(!layout_test::teleportActive,@"teleport lifecycle releases targeting");
+  [teleportButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+  [c.buttons[@"attack"] sendActionsForControlEvents:UIControlEventTouchUpInside];
+  Check(!layout_test::teleportActive,@"new command cancels teleport");
+  {std::lock_guard lock(hud::mutex);hud::published=oldHUD;}layout_test::teleportReady=false;
+  [teleportButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+  Check(!layout_test::teleportActive,@"teleport refuses unavailable selection");
+  layout_test::frame=telePrevious;layout_test::liveWindow=false;result[@"teleport_touch"]=@YES;
+#else
+  popup::setEnabled(false);layout_test::inventory();
+  layout_test::memory[0x7030]=0x48616d67;layout_test::memory[0x7058]=0;layout_test::memory[0x705c]=0;
+  layout_test::memory[0x6F931934+0x180]=0x6F2A5D50;
+  gameCheats.reset();gameCheats.observe(0x1000,0x3000,1,CheatAvailability::Ready);
+  popup::setEnabled(true);layout_test::presentHero();
+  c.gameView=self.window.rootViewController.view;c.sdlID=1;layout_test::liveWindow=true;
+  Check(bool(popup::latestHero()),@"teleport UIKit production hero available");
+  [c.buttons[@"teleport"] sendActionsForControlEvents:UIControlEventTouchUpInside];
+  Check(popup::teleportArmed(),@"teleport UIKit reaches production arming");
+  const auto previousHUD=hud::current();hud::Layout teleportHUD;teleportHUD.active=true;
+  teleportHUD.minimap={0,.75,.2,1};teleportHUD.mapDestination={.7,.12,.9,.32};
+  {std::lock_guard lock(hud::mutex);hud::published=teleportHUD;}
+  CGPoint map=[c portraitPoint:{.8,.2}];size_t mapEdges=layout_test::inputEvents.size();
+  [c outputs:{{Kind::Move,{map.x,map.y}},{Kind::Button,{map.x,map.y},SDL_BUTTON_LEFT,true,true},{Kind::Button,{map.x,map.y},SDL_BUTTON_LEFT,false,true}}];
+  Check(popup::teleportArmed()&&layout_test::inputEvents.size()>mapEdges,@"teleport UIKit minimap preserves browsing and arm");
+  CGPoint terrain=[c portraitPoint:{.5,.4}];size_t edges=layout_test::inputEvents.size();
+  unsigned relocations=layout_test::relocations;
+  [c outputs:{{Kind::Move,{terrain.x,terrain.y}},{Kind::Button,{terrain.x,terrain.y},SDL_BUTTON_LEFT,true,true},{Kind::Button,{terrain.x,terrain.y},SDL_BUTTON_LEFT,false,true}}];
+  Check(!popup::teleportArmed()&&layout_test::inputEvents.size()==edges+1&&
+    layout_test::inputEvents.back().type==recomp::hle::NativeCommandType(),@"teleport UIKit posts only owner command");
+  layout_test::dispatch();
+  Check(layout_test::relocations==relocations+1&&layout_test::relocatedX==1234&&layout_test::relocatedY==-567,@"teleport UIKit production owner relocates once");
+  layout_test::dispatch();Check(layout_test::relocations==relocations+1,@"teleport UIKit production ticket consumed");
+  [c.buttons[@"teleport"] sendActionsForControlEvents:UIControlEventTouchUpInside];
+  Check(popup::teleportArmed(),@"teleport UIKit rearm after execution");
+  [c.buttons[@"teleport"] sendActionsForControlEvents:UIControlEventTouchUpInside];
+  Check(!popup::teleportArmed(),@"teleport UIKit second button tap cancels targeting");
+  [c.buttons[@"teleport"] sendActionsForControlEvents:UIControlEventTouchUpInside];
+  Check(popup::teleportArmed(),@"teleport UIKit rearm before release");
+  [c releaseInputs];Check(!popup::teleportArmed(),@"teleport UIKit release cancels targeting");
+  {std::lock_guard lock(hud::mutex);hud::published=previousHUD;}
+  popup::setEnabled(false);gameCheats.reset();layout_test::liveWindow=false;
+  result[@"teleport_production_bridge"]=@YES;
+#endif
+
+
+  // With the console detached, the world extends to the original bottom anchors.
+  const auto recommendedHUD=hud::current();
+  {std::lock_guard lock(hud::mutex);hud::published.active=true;}
+  [c finishEdit];[c setNeedsLayout];[c layoutIfNeeded];
   const auto stickFrame=c.buttons[@"joystick"].frame;
   Check(c.buttons[@"attack"].bounds.size.width>c.buttons[@"stop"].bounds.size.width&&c.buttons[@"attack"].center.y>c.buttons[@"stop"].center.y,@"primary attack larger and below secondary command arc");
   Check(CGRectGetMidX(stickFrame)<c.bounds.size.width*.25&&CGRectGetMidY(stickFrame)>c.bounds.size.height*.65,@"recommended left thumb navigation");
@@ -790,11 +1145,80 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
   }
   c.bounds=originalBounds;[c setNeedsLayout];[c layoutIfNeeded];
   result[@"recommended_layout_and_feedback"]=@YES;
+  {std::lock_guard lock(hud::mutex);hud::published=recommendedHUD;}
+  // Protected original UI applies to defaults, saved layouts and live drags.
+  const auto savedPortraits=portraits::current();
+  UIView* savedGameView=c.gameView;c.gameView=self.window.rootViewController.view;
+  portraits::Snapshot protectedUI;protectedUI.ui=0x1000;protectedUI.born=portraits::now();
+  protectedUI.frames[0]={0x2000,{.01,.17,.065,.24}};
+  protectedUI.frames[7]={0x3000,{.01,.69,.065,.76}};
+  portraits::publish(protectedUI);
+  auto checkProtected=[&](UIView* button){
+   Check(button.frame.size.width>0,@"protected controls retain legal touch targets");
+   for(auto rect:[c reservedControlRects])Check(!CGRectIntersectsRect(button.frame,CGRectMake(rect.x-9.99,rect.y-9.99,rect.w+19.98,rect.h+19.98)),@"all floating controls clear original toolbar and portraits");
+  };
+  [c startEdit];[c layoutIfNeeded];
+  for(NSString* ident in @[@"attack",@"joystick",@"skillQ",@"menu",@"utility.settings",@"utility.collapse",@"palette"]){
+   UIView* button=[ident isEqual:@"palette"]?c.palette:[ident isEqual:@"utility.settings"]?c.gear:[ident isEqual:@"utility.collapse"]?c.collapse:c.buttons[ident];
+   c.preferences[@"positions"][ident]=@[@0,@0];[c setNeedsLayout];[c layoutIfNeeded];checkProtected(button);
+   UIView* handle=[ident isEqual:@"palette"]?Find(c.palette,@"rf.touch.palette.drag"):button;
+   for(auto slot:{0u,7u}){
+    CGPoint target=[c portraitPoint:portraits::center(protectedUI.frames[slot].rect)];
+    Drag(c,handle,CGPointMake(target.x-button.center.x,target.y-button.center.y));checkProtected(button);
+   }
+   CGPoint clock=[c portraitPoint:{.5,.055}];
+   Drag(c,handle,CGPointMake(clock.x-button.center.x,clock.y-button.center.y));checkProtected(button);
+   const auto before=button.frame;
+   [c save];[c validatePreferences];[c setNeedsLayout];[c layoutIfNeeded];
+   Check(CGRectEqualToRect(before,button.frame),@"protected custom positions restore consistently");
+   [c.preferences[@"positions"] removeObjectForKey:ident];
+  }
+  const auto protectedPresentation=layout_test::presentation;
+  layout_test::presentation={800,600,800,600,{0,0,800,600}};
+  [c setNeedsLayout];[c layoutIfNeeded];
+  CGPoint consoleTop=[c portraitPoint:{0,.71}],consoleBottom=[c portraitPoint:{1,1}];
+  CGRect console=CGRectMake(consoleTop.x,consoleTop.y,consoleBottom.x-consoleTop.x,consoleBottom.y-consoleTop.y);
+  for(NSString* ident in @[@"joystick",@"attack",@"stop",@"ctrl"]){
+   UIView* button=c.buttons[ident];
+   Check(!CGRectIsEmpty(button.frame)&&!CGRectIntersectsRect(button.frame,console),@"default shortcut clears the docked console");
+  }
+  Check(!CGRectIntersectsRect(c.buttons[@"attack"].frame,c.buttons[@"stop"].frame),@"docked command buttons keep separate rows");
+  const BOOL protectedPaletteHidden=c.palette.hidden;
+  c.palette.hidden=YES;
+  c.preferences[@"positions"][@"joystick"]=@[@.24,@.45];
+  c.preferences[@"positions"][@"command"]=@[@.24,@.45];
+  [c setNeedsLayout];[c layoutIfNeeded];
+  Check(!c.buttons[@"joystick"].hidden&&!CGRectIsEmpty(c.buttons[@"joystick"].frame)&&
+        !CGRectIntersectsRect(c.buttons[@"joystick"].frame,c.buttons[@"command"].frame),@"joystick has a separate touch target from shortcuts");
+  [c.preferences[@"positions"] removeObjectForKey:@"joystick"];
+  [c.preferences[@"positions"] removeObjectForKey:@"command"];
+  c.palette.hidden=protectedPaletteHidden;
+  [c setNeedsLayout];[c layoutIfNeeded];
+  UIView* attack=c.buttons[@"attack"];
+  Drag(c,attack,CGPointMake(CGRectGetMidX(console)-attack.center.x,CGRectGetMidY(console)-attack.center.y));
+  Check(!CGRectIntersectsRect(attack.frame,console),@"live drag clears the docked console");
+  c.preferences[@"positions"][@"attack"]=@[@.5,@.95];
+  [c setNeedsLayout];[c layoutIfNeeded];
+  Check(!CGRectIntersectsRect(c.buttons[@"attack"].frame,console),@"saved shortcut clears the docked console");
+  {
+   std::lock_guard lock(hud::mutex);hud::published.active=true;
+  }
+  portraits::Snapshot stalled;portraits::publish(stalled);
+  [c setNeedsLayout];[c layoutIfNeeded];
+  Check(CGRectIntersectsRect(c.buttons[@"attack"].frame,console),@"detached HUD releases the console footprint during a guest stall");
+  {
+   std::lock_guard lock(hud::mutex);hud::published.active=false;
+  }
+  [c.preferences[@"positions"] removeObjectForKey:@"attack"];
+  layout_test::presentation=protectedPresentation;
+  [c finishEdit];protectedUI.frames={};portraits::publish(protectedUI);[c setNeedsLayout];[c layoutIfNeeded];portraits::publish(savedPortraits);c.gameView=savedGameView;
+  result[@"protected_original_ui"]=@YES;
+
   // GameController connection policy is independently exercised for each device.
   [c finishEdit];[c layoutIfNeeded];
   Check(!c.buttons[@"chat"].hidden,@"input button visible in default basic group");
   c.gameView=self.window.rootViewController.view;
-  c.settingsPage=1;[c toggleSettings];[c layoutIfNeeded];
+  c.settingsPage=6;[c toggleSettings];[c layoutIfNeeded];
   RFSettingsToggle* hudToggle=(RFSettingsToggle*)Find(c.panel,@"rf.touch.option.hideHUD");
   Check(hudToggle!=nil,@"hide entire HUD toggle reachable");
   Check([[hudToggle titleForState:UIControlStateNormal] isEqual:[c text:@"隐藏下方HUD"]],@"HUD toggle is localized");
@@ -882,11 +1306,14 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
   Check(Find(c.panel,@"rf.touch.text")!=nil,@"text input tool remains reachable in controls help");
   UILabel* skillCopy=(UILabel*)Find(c.panel,@"rf.touch.help.body.skills");
   Check(skillCopy!=nil,@"controls help topics complete");
-  Check([skillCopy.text containsString:helpEnglish?@"Swipe downward":@"向下滑动"]&&[skillCopy.text containsString:helpEnglish?@"Hold still":@"原地按住"],@"controls help distinguishes swipe and inspection");
+  NSString* gestureHelp=[c.preferences[@"skillAutoGesture"] isEqual:@"hold"]
+    ?(helpEnglish?@"Hold to toggle auto-cast / auto-repair; swipe down to inspect details.":@"长按切换自动施法／自动修理，下拉查看详情。")
+    :(helpEnglish?@"Swipe down to toggle auto-cast / auto-repair; hold to inspect details.":@"下拉切换自动施法／自动修理，长按查看详情。");
+  Check([skillCopy.text containsString:gestureHelp],@"controls help distinguishes swipe and inspection");
   CGRect helpBounds=c.bounds;
   for(NSValue* geometry in @[[NSValue valueWithCGRect:CGRectMake(0,0,1024,768)],[NSValue valueWithCGRect:CGRectMake(0,0,852,393)]]){
-   c.frame=geometry.CGRectValue;[c setNeedsLayout];[c layoutIfNeeded];CGFloat last=110;
-   for(NSString* topic in @[@"selection",@"commands",@"camera",@"follow",@"cancel",@"skills",@"inventory",@"groups",@"layout",@"text",@"hardware",@"session"]){
+   c.frame=geometry.CGRectValue;[c setNeedsLayout];[c layoutIfNeeded];CGFloat last=0;
+   for(NSString* topic in @[@"selection",@"commands",@"camera",@"follow",@"cancel",@"skills",@"inventory",@"groups",@"layout",@"text",@"hardware",@"graphics",@"session"]){
     UILabel* heading=(UILabel*)Find(c.panel,[@"rf.touch.help.title." stringByAppendingString:topic]);
     UILabel* body=(UILabel*)Find(c.panel,[@"rf.touch.help.body." stringByAppendingString:topic]);
     Check(heading&&body&&body.text.length>40,@"controls help topics complete");
@@ -969,6 +1396,11 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
   for(UIView* v in c.subviews)if([v isKindOfClass:UIButton.class]&&!v.hidden){
    if(CGRectIntersectsRect(c.palette.frame,v.frame))result[@"palette_collision"]=@{@"control":v.accessibilityIdentifier?:@"",@"frame":NSStringFromCGRect(v.frame),@"palette":NSStringFromCGRect(c.palette.frame)};
    Check(!CGRectIntersectsRect(c.palette.frame,v.frame),@"centered palette overlaps default control");}
+  // Subsequent editor gestures use the expanded world; the docked fixture
+  // above separately checks its smaller legal area and preview projection.
+  const auto editorHUD=hud::current();
+  {std::lock_guard lock(hud::mutex);hud::published.active=true;}
+  [c setNeedsLayout];[c layoutIfNeeded];
   Check(c.palette.bounds.size.width>=MIN(700.,safe.size.width*.55)&&c.palette.bounds.size.height>=MIN(330.,safe.size.height*.45),@"palette expands with screen size");
   RFActionButton* reserve=(RFActionButton*)Find(c.palette,@"rf.touch.palette.skillQ");
   UILongPressGestureRecognizer* paletteHold=nil;
@@ -1019,12 +1451,16 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
   Check([stored[@"hiddenIcons"][@"skillQ"] boolValue]&&stored[@"positions"][@"skillQ"]!=nil,@"drag changes persist immediately");
   c.preferences[@"left"]=@NO;[c setControl:@"skillQ" visible:NO];[c setNeedsLayout];[c layoutIfNeeded];
   Screen(self.window,@"centered");
+  // Test free placement separately from tray avoidance and drop-to-remove.
+  // With all65 actions exposed, a short drag towards the tray can be illegal.
+  c.palette.hidden=YES;
   NSUInteger actionsMoved=0;
   for(RFActionButton* b in c.buttons.allValues){[c setControl:b.actionID visible:YES];[c layoutIfNeeded];CGPoint before=b.center;
     Drag(c,b,CGPointMake(before.x>CGRectGetMidX(safe)?-18:18,before.y>CGRectGetMidY(safe)?-18:18));
     Check(hypot(b.center.x-before.x,b.center.y-before.y)>10,@"action did not move");Check(Contains(safe,b.frame),@"action outside safe area");++actionsMoved;}
   NSArray* utilities=[@[c.gear,c.collapse,c.done,c.editPicker] arrayByAddingObjectsFromArray:c.groupTabs];
   for(RFActionButton* b in utilities){BOOL hasPan=NO,hasHold=NO;for(UIGestureRecognizer* g in b.gestureRecognizers){hasPan|=[g isKindOfClass:UIPanGestureRecognizer.class]&&g.delegate==c;hasHold|=[g isKindOfClass:UILongPressGestureRecognizer.class]&&g.delegate==c;}Check(hasPan&&hasHold,@"utility gesture recognizers missing");CGPoint before=b.center;Drag(c,b,CGPointMake(-40,70));Check(hypot(b.center.x-before.x,b.center.y-before.y)>10,@"utility did not move");Check(Contains(safe,b.frame),@"utility outside safe area");Check(c.editingLayout,@"utility drag left editor");}
+  c.palette.hidden=NO;[c setNeedsLayout];[c layoutIfNeeded];
   auto* header=[c.palette viewWithTag:1];CGPoint before=c.palette.center;Drag(c,header,CGPointMake(120,-45));Check(fabs(c.palette.center.x-before.x-120)<1&&fabs(c.palette.center.y-before.y+45)<1,@"palette drag displacement");
   NSDictionary* positions=[c.preferences[@"positions"] copy];CGRect gear=c.gear.frame,palette=c.palette.frame;
   [c chooseEditButton];Check(c.palette.hidden,@"palette cannot close");[c chooseEditButton];Check(!c.palette.hidden,@"palette cannot reopen");
@@ -1036,9 +1472,10 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
   c.frame=self.window.bounds;[c setNeedsLayout];[c layoutIfNeeded];Screen(self.window,@"moved");
   [c finishEdit];[c removeFromSuperview];[NSUserDefaults.standardUserDefaults removeObjectForKey:kPreferences];
   c=[[TestControls alloc]initWithWindow:nullptr frame:self.window.bounds];[self.window addSubview:c];c.gameplayVisible=YES;[c layoutIfNeeded];c.gameView=self.window.rootViewController.view;
+  {std::lock_guard lock(hud::mutex);hud::published=editorHUD;}
   using namespace refrozen::ios;
   ResetCameraFollow();c.selectedCount=0;
-  c.settingsPage=1;[c toggleSettings];
+  c.settingsPage=5;[c toggleSettings];
   auto* pending=(RFSettingsToggle*)Find(c.panel,@"rf.touch.option.cameraFollow");
   Check(pending&&pending.enabled,@"follow setting can arm before selection");
   [pending sendActionsForControlEvents:UIControlEventTouchUpInside];
@@ -1059,7 +1496,7 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
   c.selectedCount=1;[c actionDown:c.buttons[@"follow"]];[c layoutIfNeeded];
   Check(cameraFollowEnabled.load()&&[c.buttons[@"follow"].accessibilityValue isEqual:@"1"],@"follow action arms and shows active state");
   [c actionDown:c.buttons[@"follow"]];Check(!cameraFollowEnabled.load(),@"follow action toggles off");
-  c.settingsPage=1;[c toggleSettings];
+  c.settingsPage=5;[c toggleSettings];
   auto* follow=(RFSettingsToggle*)Find(c.panel,@"rf.touch.option.cameraFollow");
   Check(follow&&follow.enabled,@"follow setting available for selected unit");
   for(UIView* child in c.panelScroll.subviews)if([child isKindOfClass:UILabel.class]){
@@ -1080,12 +1517,13 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
   c=[[TestControls alloc]initWithWindow:nullptr frame:self.window.bounds];[self.window addSubview:c];c.gameplayVisible=YES;c.gameView=self.window.rootViewController.view;
   Check(cameraFollowEnabled.load()&&[c.preferences[@"cameraFollow"] boolValue],@"follow intent restores after process state reset");
   Check([c.preferences[@"cameraFollowMode"] intValue]==1&&[c.preferences[@"cameraFollowBuffer"] intValue]==240,@"follow preferences survive recreation");
-  c.settingsPage=1;[c toggleSettings];modes=(UISegmentedControl*)Find(c.panel,@"rf.touch.cameraFollow.mode");
+  c.settingsPage=5;[c toggleSettings];modes=(UISegmentedControl*)Find(c.panel,@"rf.touch.cameraFollow.mode");
   modes.selectedSegmentIndex=0;[modes sendActionsForControlEvents:UIControlEventValueChanged];
   buffer=(UISlider*)Find(c.panel,@"rf.touch.cameraFollow.buffer");Check(!buffer.enabled&&cameraFollowMode.load()==FollowMode::Absolute,@"absolute disables unused strength");
   [c resetSettings];Check(!cameraFollowEnabled.load()&&![c.preferences[@"cameraFollow"] boolValue]&&cameraFollowMode.load()==FollowMode::Absolute&&cameraFollowHalfLifeMs.load()==120,@"reset restores follow defaults");
   [c toggleSettings];ResetCameraFollow();[c layoutIfNeeded];
   result[@"follow_controls_and_persistence"]=@YES;
+  c.preferences[@"popupWithHUD"]=@YES;
 #ifdef RF_POPUP_PRODUCTION_BRIDGE
   layout_test::prepare();
   for(unsigned i=0;i<10;++i){layout_test::memory[0x5020+i*20]=0;layout_test::memory[0x5024+i*20]=0;}
@@ -1128,12 +1566,12 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
   layout_test::pick();layout_test::present();[c updateCommandPopup];
   if(c.bounds.size.height<420){
    // With roof y=.4, a 402pt phone offers only160.8pt above the model.
-   // Twelve cells need152pt + ~30pt gap +10pt safe inset. Suppression is
+   // Twelve labelled cells need236pt plus the roof gap and toolbar clearance. Suppression is
    // correct. Move the synthetic camera, just as a player pans the real map,
    // before asserting the twelve-command bridge below. Never change fitting.
    auto crowded=refrozen::ios::popup::latest();
    Check(crowded&&fabs(crowded->anchor.y-.4)<.001&&c.commandPopup.hidden,@"phone roof without headroom suppresses popup");
-   layout_test::memory[0x10164]=std::bit_cast<uint32_t>(-6.f); // camera view translation Y: roof .7
+   layout_test::memory[0x10164]=std::bit_cast<uint32_t>(-8.4f); // camera translation creates headroom for labelled grid
    layout_test::pick();layout_test::present();[c updateCommandPopup];
    result[@"phone_popup_headroom"]=@YES;
   }
@@ -1143,7 +1581,7 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
   NSInteger originalRace=c.detectedRace;NSString* originalMode=c.preferences[@"raceMode"];
   c.preferences[@"raceMode"]=@"auto";
   for(NSInteger race=0;race<4;++race){c.detectedRace=race;[c updateCommandPopup];
-   Check(c.commandPopup.chromeRace==race&&c.commandPopup.subviews.count==12,@"popup frame uses player racial material");
+   Check(c.commandPopup.chromeRace==race&&c.commandPopup.subviews.count==14,@"popup frame uses player racial material");
   }
   c.detectedRace=originalRace;c.preferences[@"raceMode"]=originalMode;[c updateCommandPopup];
   // Real UIKit handlers -> production enable/capture/lease implementation.
@@ -1183,7 +1621,7 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
   layout_test::present();[c updateCommandPopup];Check(c.commandPopup&&c.commandPopup.touching,@"UIKit held command survives idle deadline");
   [command sendActionsForControlEvents:UIControlEventTouchCancel];[c updateCommandPopup];
   Check(c.commandPopup&&!c.commandPopup.touching,@"cancel clears held idle state");
-  c.settingsPage=1;[c toggleSettings];
+  c.settingsPage=6;[c toggleSettings];
   RFSettingsToggle* idleOption=(RFSettingsToggle*)Find(c.panel,@"rf.touch.option.popupAutoHide");
   Check(idleOption&&idleOption.indicator.on,@"idle option exposed in settings");
   [idleOption sendActionsForControlEvents:UIControlEventTouchUpInside];
@@ -1220,6 +1658,20 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
   Check(layout_test::clicks==beforeSkillHold+1&&layout_test::originalButton==3,@"popup downward swipe reaches original right button");
   [command sendActionsForControlEvents:UIControlEventTouchUpInside];layout_test::dispatch();
   Check(layout_test::clicks==beforeSkillHold+1,@"popup downward swipe release never casts");
+  // Dispatch invalidates the sampled command image. Simulate the next frame
+  // before another gesture, as the real presentation loop does.
+  c.preferences[@"skillAutoGesture"]=@"hold";layout_test::present();[c updateCommandPopup];
+  command=(UIButton*)c.commandPopup.subviews.firstObject;
+  const auto beforeSwapped=layout_test::clicks;
+  [command addGestureRecognizer:skillHold];[command sendActionsForControlEvents:UIControlEventTouchDown];
+  [c.commandPopup held:skillHold];[command sendActionsForControlEvents:UIControlEventTouchUpInside];layout_test::dispatch();
+  Check(layout_test::clicks==beforeSwapped+1&&layout_test::originalButton==3,@"popup swapped hold emits original right button once");
+  layout_test::present();[c updateCommandPopup];command=(UIButton*)c.commandPopup.subviews.firstObject;
+  [command addGestureRecognizer:skillSwipe];
+  layout_test::inputEvents.clear();[command sendActionsForControlEvents:UIControlEventTouchDown];[c.commandPopup dragged:skillSwipe];
+  [command sendActionsForControlEvents:UIControlEventTouchUpInside];layout_test::dispatch();
+  Check(layout_test::clicks==beforeSwapped+1&&!layout_test::inputEvents.empty(),@"popup swapped swipe hovers without extra cast");
+  [command removeGestureRecognizer:skillHold];c.preferences[@"skillAutoGesture"]=@"swipe";
   [command removeGestureRecognizer:skillSwipe];
   [c closeCommandPopup];
   layout_test::inventory();layout_test::present();
@@ -1239,7 +1691,7 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
   {std::lock_guard lock(refrozen::ios::hud::mutex);refrozen::ios::hud::published=savedHud;}
   const auto beforeItems=layout_test::clicks,outputCount=c.gestureOutputs;
   begin();finger.time=10.1;end();
-  Check(layout_test::clicks==beforeItems+1&&c.gestureOutputs==outputCount,@"inventory tap arms drop without normal left/use output");
+  Check(layout_test::clicks==beforeItems+1&&layout_test::originalButton==1&&c.gestureOutputs==outputCount,@"inventory tap uses original left slot without world output");
   layout_test::memory[0x11b4]=0x9000;layout_test::present();finger.time=11;begin();finger.time=11.65;finger.point=CGPointMake(c.bounds.size.width*.5,c.bounds.size.height*.5);[inventoryGesture touchesMoved:[NSSet setWithObject:finger] withEvent:nil];finger.time=11.8;end();
   Check(layout_test::clicks==beforeItems+2&&layout_test::targetTaps==0,@"inventory drag waits for original targeting transition");
   layout_test::present();layout_test::dispatch();
@@ -1293,6 +1745,7 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
   // handlers. UITouch delivery and the SDL sink remain explicit boundaries.
   layout_test::liveWindow=true;layout_test::memory[0x5010]=0;
   c.forceBoxSelection=NO;c.commandMode=NO;c.collapsed=NO;
+  [c.preferences removeObjectForKey:@"cameraDragFingers"];
   RFGameGesture* cameraGesture=[[RFGameGesture alloc]initWithOwner:c];
   c.gameGesture=cameraGesture;[self.window addGestureRecognizer:cameraGesture];
   auto countOutput=[](Kind kind,int code,bool down){return std::count_if(gestureTrace.begin(),gestureTrace.end(),[&](const Output& e){return e.kind==kind&&e.code==code&&e.down==down;});};
@@ -1305,6 +1758,14 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
   Check(cameraFollowExploring.load()&&cameraFollowEnabled.load(),@"UIKit original minimap suspends follow without clearing intent");
   [cameraGesture touchesEnded:[NSSet setWithObject:first] withEvent:nil];
   Check(cameraFollowExploring.load()&&countOutput(Kind::Button,SDL_BUTTON_LEFT,true)==1&&countOutput(Kind::Button,SDL_BUTTON_MIDDLE,true)==0,@"UIKit minimap retains original left click and exploration after release");
+  // Default drag must box-select even with an empty guest selection.
+  resetCameraGesture();first.point=CGPointMake(300,200);
+  Check(![c singlePanAt:first.point],@"default empty selection reserves one finger for box selection");
+  [cameraGesture touchesBegan:[NSSet setWithObject:first] withEvent:nil];
+  first.point=CGPointMake(380,240);[cameraGesture touchesMoved:[NSSet setWithObject:first] withEvent:nil];
+  [cameraGesture touchesEnded:[NSSet setWithObject:first] withEvent:nil];
+  Check(countOutput(Kind::Button,SDL_BUTTON_LEFT,true)==1&&countOutput(Kind::Button,SDL_BUTTON_LEFT,false)==1&&countOutput(Kind::Button,SDL_BUTTON_MIDDLE,true)==0,@"default UIKit drag sends box selection not camera movement");
+  c.preferences[@"cameraDragFingers"]=@1;
   const auto cameraHud=refrozen::ios::hud::current();
   {std::lock_guard lock(refrozen::ios::hud::mutex);refrozen::ios::hud::published=
     refrozen::ios::hud::layout({0,.04,1,1},{.01,.76,.18,.99},{.78,.16,.96,.40},1600,1200);}
@@ -1339,7 +1800,10 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
   Check(std::any_of(layout_test::inputEvents.begin(),layout_test::inputEvents.end(),[](const SDL_Event& e){return e.type==SDL_EVENT_MOUSE_MOTION&&(e.motion.state&SDL_BUTTON_MMASK)&&e.motion.xrel>0&&e.motion.yrel>0;}),@"UIKit pan delivers native relative motion with finger direction");
   // With a selection, simultaneous equal finger translations must pan, never
   // pinch, deselect or produce a left click as the remaining finger lifts.
-  layout_test::memory[0x5010]=1;Check(![c singlePanAt:first.point],@"selected unit reserves single finger for selection");
+  layout_test::memory[0x5010]=1;
+  Check([c singlePanAt:first.point],@"explicit single finger camera works with selected units");
+  c.preferences[@"cameraDragFingers"]=@2;
+  Check(![c singlePanAt:first.point],@"two finger camera reserves single finger for selected units");
   resetCameraGesture();armFollow();first.point=CGPointMake(300,200);second.point=CGPointMake(500,200);
   NSSet* pair=[NSSet setWithObjects:first,second,nil];
   [cameraGesture touchesBegan:pair withEvent:nil];
@@ -1360,7 +1824,7 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
         countOutput(Kind::Button,SDL_BUTTON_MIDDLE,true)==0&&cameraFollowEnabled.load(),@"UIKit pinch zoom retains follow without middle drag");
   Check(std::any_of(layout_test::inputEvents.begin(),layout_test::inputEvents.end(),[](const SDL_Event& e){return e.type==SDL_EVENT_MOUSE_WHEEL&&e.wheel.y>0&&e.wheel.which==SDL_TOUCH_MOUSEID&&e.wheel.direction==SDL_MOUSEWHEEL_NORMAL;}),@"UIKit pinch emits native wheel with matching zoom direction");
   // Cancellation releases an active camera drag exactly once.
-  layout_test::memory[0x5010]=0;resetCameraGesture();first.point=CGPointMake(300,200);
+  c.preferences[@"cameraDragFingers"]=@1;layout_test::memory[0x5010]=0;resetCameraGesture();first.point=CGPointMake(300,200);
   [cameraGesture touchesBegan:[NSSet setWithObject:first] withEvent:nil];first.point=CGPointMake(340,220);
   [cameraGesture touchesMoved:[NSSet setWithObject:first] withEvent:nil];
   [c releaseInputs];[c releaseInputs];
@@ -1409,7 +1873,7 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
   // The SDL boundary advertises no windows; attach just this isolated overlay.
   c.hidden=NO;c.gameplayVisible=YES;c.editingLayout=NO;c.panel=nil;
   RFInstallTouchControls();layout_test::prepare();
-  if(c.bounds.size.height<420)layout_test::memory[0x10164]=std::bit_cast<uint32_t>(-6.f);
+  if(c.bounds.size.height<420)layout_test::memory[0x10164]=std::bit_cast<uint32_t>(-8.4f);
   overlays[@1]=c;[c updateCommandPopup];
   Check([commandPopupTimer isKindOfClass:CADisplayLink.class],@"popup position refresh uses display link");
   layout_test::pick();layout_test::present();
@@ -1449,6 +1913,12 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
   Check(countOutput(Kind::Button,SDL_BUTTON_RIGHT,true)==1&&countOutput(Kind::Button,SDL_BUTTON_LEFT,true)==0,@"HUD downward swipe uses right without left drag");
   [skillGesture touchesEnded:[NSSet setWithObject:first] withEvent:nil];
   Check(countOutput(Kind::Button,SDL_BUTTON_RIGHT,true)==1&&countOutput(Kind::Button,SDL_BUTTON_LEFT,true)==0,@"HUD downward swipe consumes release");
+  c.preferences[@"skillAutoGesture"]=@"hold";[skillGesture reset];gestureTrace.clear();
+  first.point=CGPointMake(c.bounds.size.width*.82,c.bounds.size.height*.92);
+  [skillGesture touchesBegan:[NSSet setWithObject:first] withEvent:nil];
+  c.preferences[@"skillAutoGesture"]=@"swipe"; // This touch retains the mapping captured at press.
+  first.point=CGPointMake(first.point.x,first.point.y+24);[skillGesture touchesMoved:[NSSet setWithObject:first] withEvent:nil];[skillGesture touchesEnded:[NSSet setWithObject:first] withEvent:nil];
+  Check(countOutput(Kind::Button,SDL_BUTTON_RIGHT,true)==0&&countOutput(Kind::Button,SDL_BUTTON_LEFT,true)==0&&!gestureTrace.empty(),@"HUD swapped swipe inspects using press-time mapping");
   first.point=CGPointMake(c.bounds.size.width*.82,c.bounds.size.height*.92);
   [skillGesture reset];gestureTrace.clear();
   [skillGesture touchesBegan:[NSSet setWithObject:first] withEvent:nil];
@@ -1491,6 +1961,10 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
       Check(motions()==1&&layout_test::clicks==itemClicks,@"inventory delayed hold hovers without clicking");
       itemFinger.time=100.7;[itemGesture touchesEnded:[NSSet setWithObject:itemFinger] withEvent:nil];layout_test::dispatch();
       Check(layout_test::clicks==itemClicks,@"inventory held release never arms drop");
+      Check(c.inventoryActions&&Find(c.inventoryActions,@"rf.inventory.drop"),@"inventory hold offers explicit drop give actions");
+      UIButton* use=(UIButton*)Find(c.inventoryActions,@"rf.inventory.use");
+      [use sendActionsForControlEvents:UIControlEventTouchUpInside];layout_test::dispatch();
+      Check(layout_test::clicks==itemClicks+1&&layout_test::originalButton==1&&!c.inventoryActions,@"inventory action bar uses original left click");
       [itemGesture reset];layout_test::inputEvents.clear();layout_test::present();
       itemFinger.time=102;[itemGesture touchesBegan:[NSSet setWithObject:itemFinger] withEvent:nil];
       layout_test::memory[0x40074]++;layout_test::present();
@@ -1498,9 +1972,9 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
      dispatch_after(dispatch_time(DISPATCH_TIME_NOW,700*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
       @try {
        layout_test::dispatch();
-       Check(layout_test::inputEvents.empty()&&layout_test::clicks==itemClicks,@"inventory hold rechecks complete identity");
+       Check(layout_test::inputEvents.empty()&&layout_test::clicks==itemClicks+1&&!c.inventoryActions,@"inventory hold rechecks complete identity");
        itemFinger.time=102.7;[itemGesture touchesEnded:[NSSet setWithObject:itemFinger] withEvent:nil];layout_test::dispatch();
-       Check(layout_test::clicks==itemClicks,@"stale inventory release never drops");
+       Check(layout_test::clicks==itemClicks+1,@"stale inventory release never drops");
        result[@"production_inventory_holds"]=@YES;
       }@catch(NSException* e){result[@"passed"]=@NO;result[@"failure"]=e.reason;}
       [self.window removeGestureRecognizer:itemGesture];c.gameGesture=nil;layout_test::liveWindow=false;[self writeResult:result];
@@ -1509,16 +1983,34 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
    });
   });return;
 #else
+  [c setNeedsLayout];
+  c.preferences[@"hideHUD"]=@YES;[c save];
+  {
+   std::lock_guard lock(hud::mutex);
+   hud::published=hud::layout({0,.04,1,1},{.01,.76,.18,.99},{.78,.16,.96,.40},1600,1200);
+  }
   NSString* fixtureBase=[NSBundle.mainBundle pathForResource:@"PopupFixtures" ofType:nil];
   NSArray* kinds=[NSFileManager.defaultManager fileExistsAtPath:[fixtureBase stringByAppendingPathComponent:@"militia.json"]]?@[@"hall",@"worker",@"militia"]:@[@"hall",@"worker"];
   for(NSString* kind in kinds){
    UIImageView* background=[[UIImageView alloc]initWithFrame:c.gameView.bounds];NSString* base=[NSBundle.mainBundle pathForResource:@"PopupFixtures" ofType:nil];background.image=[UIImage imageWithContentsOfFile:[base stringByAppendingPathComponent:[kind stringByAppendingString:@".png"]]];[c.gameView addSubview:background];
-   layout_test::frame=Fixture(kind);[c updateCommandPopup];
+   layout_test::frame=Fixture(kind);
+   if(c.bounds.size.height<420){
+    // Recorded tablet roofs do not provide phone headroom for labelled cells.
+    // Keep the captured art and explicitly adjust the synthetic camera for
+    // visibility lifecycle tests. The bridge separately tests insufficient
+    // room at its original roof and actual camera projection.
+    auto adjusted=std::make_shared<popup::Snapshot>(*layout_test::frame);
+    adjusted->anchor.y=.82;layout_test::frame=adjusted;
+    result[@"phone_fixture_camera_adjusted"]=@YES;
+   }
+   [c updateCommandPopup];
    Check(layout_test::enabled&&c.commandPopup&&!c.commandPopup.hidden,@"selected real guest fixture popup invisible");
    CGFloat roof=layout_test::frame->anchor.y*c.gameView.bounds.size.height;
    CGFloat gap=refrozen::ios::popup::halfCentimeterPoints(UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPad,UIScreen.mainScreen.nativeScale);
-   Check(CGRectGetMaxY(c.commandPopup.frame)<=roof-gap+.001,@"popup overlaps model roof clearance");
-   Check(c.commandPopup.subviews.count==12,@"original command cells missing");
+   const CGFloat roofX=layout_test::frame->anchor.x*c.gameView.bounds.size.width;
+   Check(CGRectGetMaxY(c.commandPopup.frame)<=roof-gap+.001||CGRectGetMinY(c.commandPopup.frame)>=roof+gap-.001||
+         CGRectGetMaxX(c.commandPopup.frame)<=roofX-gap+.001||CGRectGetMinX(c.commandPopup.frame)>=roofX+gap-.001,@"popup overlaps model roof clearance");
+   Check(c.commandPopup.subviews.count==14,@"original command cells missing");
    for(UIView* slot in c.commandPopup.subviews)if(!slot.hidden)Check(slot.bounds.size.width>=44&&slot.bounds.size.height>=44,@"popup targets too small");
    CheckPopupTargets(c,self.window);
    Screen(self.window,[kind stringByAppendingString:@"-popup"]);
@@ -1536,14 +2028,71 @@ static std::shared_ptr<const refrozen::ios::popup::Snapshot> Fixture(NSString* k
    auto militia=std::make_shared<refrozen::ios::popup::Snapshot>(*layout_test::frame);militia->id+=100;
    for(unsigned i=0;i<12;++i){const bool occupied=i<=4||i==10;militia->state.cells[i].visible=occupied;militia->state.cells[i].words[10]=occupied?i+1:0;}
    layout_test::frame=militia;[c updateCommandPopup];unsigned visible=0;
-   for(UIButton* slot in c.commandPopup.subviews){const unsigned i=unsigned(slot.tag);const bool occupied=i<=4||i==10;
+   const unsigned compactColumns=c.commandPopup.bounds.size.height==132?6:3;
+   for(UIButton* slot in c.commandPopup.subviews){if(slot.tag<0)continue;const unsigned i=unsigned(slot.tag);const bool occupied=i<=4||i==10;
     Check(slot.hidden!=occupied,@"militia empty original commands hidden");
-    if(occupied){Check(slot.frame.origin.x==6+(visible%4)*48&&slot.frame.origin.y==6+(visible/4)*48,@"militia command positions packed without terrain holes");++visible;}
+    if(occupied){Check(slot.frame.origin.x==16+(visible%compactColumns)*96&&slot.frame.origin.y==14+(visible/compactColumns)*104,@"militia command positions packed without terrain holes");++visible;}
    }
-   Check(visible==6&&c.commandPopup.bounds.size.height==104,@"militia popup shrinks to occupied rows");
+   Check(visible==6&&c.commandPopup.bounds.size.height==(compactColumns==6?132:236),@"militia popup shrinks to occupied rows");
    CheckPopupTargets(c,self.window);Screen(self.window,[kind stringByAppendingString:@"-compact-popup"]);
    [background removeFromSuperview];
   }
+  // Production panel and original slot routing, with actual captured artwork.
+  c.hidden=YES;
+  RFCommandPopup* pages=[RFCommandPopup new];pages.sdlID=7;
+  pages.english=[NSLocale.preferredLanguages.firstObject hasPrefix:@"en"];
+  [self.window addSubview:pages];
+  auto root=std::make_shared<popup::Snapshot>(*Fixture(@"worker"));root->worker=true;root->activation=700;
+  for(unsigned i=0;i<12;++i)root->state.cells[i].visible=i==0||i==5||i==8;
+  root->state.cells[0].command[2]=0xd0012;root->state.cells[5].command[2]=0xd0039;
+  root->state.cells[8].command[2]=0xd001b;root->state.cells[8].command[4]=0x20;
+  CGRect pageSafe=CGRectInset(self.window.bounds,20,40);CGPoint pageAnchor=CGPointMake(CGRectGetMidX(pageSafe),CGRectGetMaxY(pageSafe));
+  auto showPage=[&](std::shared_ptr<const popup::Snapshot> f){layout_test::frame=f;[pages showSnapshot:f anchor:pageAnchor safe:pageSafe accent:c.accent avoid:{}];};
+  auto calls=layout_test::queueCalls;showPage(root);
+  Check(layout_test::queueCalls==calls+1&&layout_test::queuedSlot==8&&pages.hidden,@"worker defaults to original building page once");
+  showPage(root);Check(layout_test::queueCalls==calls+1,@"worker automatic page switch never repeats per capture");
+  auto buildings=std::make_shared<popup::Snapshot>(*root);buildings->id+=100;
+  for(unsigned i=0;i<12;++i)buildings->state.cells[i].visible=i==0||i==3||i==8;
+  buildings->state.cells[0].command[2]=0x68686f75;buildings->state.cells[3].command[2]=0x68626172;
+  buildings->state.cells[8].command[2]=851976;buildings->state.cells[8].command[4]=0;
+  showPage(buildings);
+  UIButton* turn=(UIButton*)Find(pages,@"rf.command.page");
+  Check(!pages.hidden&&turn&&!turn.hidden&&Contains(pages.bounds,turn.frame)&&turn.bounds.size.height>=44,@"worker page navigation visible and contained");
+  Check([[turn titleForState:UIControlStateNormal] containsString:@"1/2"],@"building page numbered first");
+  unsigned buildingsVisible=0;
+  for(UIButton* button in pages.subviews)if(button.tag>=0&&!button.hidden){++buildingsVisible;Check(button.tag==0||button.tag==3,@"building page excludes original cancel cell");Check(CGRectGetMaxY(button.frame)<=turn.frame.origin.y,@"worker navigation never overlaps command labels");}
+  Check(buildingsVisible==2,@"worker building page preserves every available building");
+  Screen(self.window,@"worker-buildings-first");
+  [turn sendActionsForControlEvents:UIControlEventTouchUpInside];
+  Check(layout_test::queueCalls==calls+2&&layout_test::queuedSlot==8&&layout_test::queuedFrame==buildings,@"worker other page uses original cancel slot");
+  showPage(root);
+  Check(!pages.hidden&&[[turn titleForState:UIControlStateNormal] containsString:@"2/2"]&&layout_test::queueCalls==calls+2,@"worker other page stays selected across captures");
+  unsigned otherVisible=0;
+  for(UIButton* button in pages.subviews)if(button.tag>=0&&!button.hidden){++otherVisible;Check(button.tag==0||button.tag==5,@"worker other page packs only other commands");}
+  Check(otherVisible==2,@"worker other commands retained");
+  [turn layoutIfNeeded];
+  UILabel* pageLabel=turn.titleLabel;
+  CALayer* presented=pageLabel.layer.presentationLayer;
+  result[@"worker_page_label_diagnostic"]=@{@"text":pageLabel.text?:@"",@"alpha":@(pageLabel.alpha),@"opacity":@(pageLabel.layer.opacity),@"presented":@(presented?presented.opacity:1),@"animations":pageLabel.layer.animationKeys?:@[],@"frame":NSStringFromCGRect(pageLabel.frame)};
+  Check([pageLabel.text containsString:@"2/2"]&&!pageLabel.hidden&&pageLabel.alpha>.99&&(!presented||presented.opacity>.99)&&Contains(turn.bounds,pageLabel.frame)&&pageLabel.bounds.size.width>0,@"worker page title immediately readable after switch");
+  Screen(self.window,@"worker-other-page");
+  [turn sendActionsForControlEvents:UIControlEventTouchUpInside];
+  Check(layout_test::queueCalls==calls+3&&layout_test::queuedSlot==8&&layout_test::queuedFrame==root,@"worker return to buildings uses original build slot");
+  auto reselected=std::make_shared<popup::Snapshot>(*root);reselected->activation++;
+  showPage(reselected);Check(layout_test::queueCalls==calls+4,@"worker fresh selection opens buildings again");
+  auto edge=std::make_shared<popup::Snapshot>(*root);edge->worker=false;edge->activation=800;
+  for(unsigned i=0;i<12;++i)edge->state.cells[i].visible=i<6;
+  const CGFloat inwardGap=popup::halfCentimeterPoints(UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPad,UIScreen.mainScreen.nativeScale);
+  for(unsigned side=0;side<5;++side){
+   CGPoint anchor=CGPointMake(side==0||side==3?CGRectGetMinX(pageSafe)+3:side==1||side==4?CGRectGetMaxX(pageSafe)-3:CGRectGetMidX(pageSafe),side>=2?CGRectGetMinY(pageSafe)+3:CGRectGetMidY(pageSafe));
+   ++edge->id;[pages showSnapshot:edge anchor:anchor safe:pageSafe accent:c.accent avoid:{}];
+   Check(!pages.hidden&&Contains(pageSafe,pages.frame),@"edge popup contained in safe frame");
+   if(side==0||side==3)Check(CGRectGetMinX(pages.frame)>=anchor.x+inwardGap-.01,@"left edge UIKit panel opens inward");
+   if(side==1||side==4)Check(CGRectGetMaxX(pages.frame)<=anchor.x-inwardGap+.01,@"right edge UIKit panel opens inward");
+   if(side==2)Check(CGRectGetMinY(pages.frame)>=anchor.y+inwardGap-.01,@"top edge UIKit panel opens inward");
+  }
+  Screen(self.window,@"edge-popup-inward");result[@"edge_popup_inward"]=@YES;
+  [pages removeFromSuperview];c.hidden=NO;result[@"worker_building_pages"]=@YES;
   result[@"popup_guest_fixture_rendered"]=@YES;
 #endif
 

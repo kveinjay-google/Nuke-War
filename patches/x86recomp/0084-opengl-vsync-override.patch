@@ -1,0 +1,19 @@
+--- a/src/runtime/hle/opengl32.cpp
++++ b/src/runtime/hle/opengl32.cpp
+@@ -219,1 +219,7 @@
++// Match D3D/DDraw: explicit host override, otherwise retain guest policy.
++bool GlVsync(bool requested) {
++  if (const char* value = Env("VSYNC")) return *value && *value != '0';
++  return requested;
++}
++
+ HLE("opengl32.dll", wglMakeCurrent, 2) {
+@@ -237,2 +243,3 @@
+     ctx->gl = std::make_unique<gl::Context>(ctx->dev.get(), pw, ph);
++    ctx->gl->SetVsync(GlVsync(false));
+   }
+@@ -316,3 +323,3 @@
+   GL_OR_RETURN(0);
+-  g->SetVsync(Arg(c, 0) != 0);
++  g->SetVsync(GlVsync(Arg(c, 0) != 0));
+   return 1;

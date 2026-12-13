@@ -4,7 +4,7 @@
 namespace refrozen::ios::popup {
 // TFT IsUnitType(HERO=0): 3C7EB7 -> 03FDC0. Ownership is the same
 // player-slot test used by context orders. Never classify by localized name.
-template<class Read> bool ownedHero(Read read,const State& state) {
+template<class Read,class Selected> bool ownedHero(Read read,const Selected& state) {
  if(!state.valid||state.selection.count!=1)return false;
  const auto u=state.selection.units[0].address;uint32_t type,flags,owner,game,slot;
  return u&&u<=UINT32_MAX-0x5f&&read(u+0x30,type)&&read(u+0x5c,flags)&&

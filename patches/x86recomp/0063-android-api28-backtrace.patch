@@ -1,0 +1,139 @@
+diff --git a/src/runtime/dispatch.cpp b/src/runtime/dispatch.cpp
+--- a/src/runtime/dispatch.cpp
++++ b/src/runtime/dispatch.cpp
+@@ -6,7 +6,7 @@
+ // fallback (CLAUDE.md).
+ 
+ #include <dlfcn.h>
+-#include <execinfo.h>
++#include "runtime/host_backtrace.h"
+ #include <pthread.h>
+ #include <sys/mman.h>
+ #include <signal.h>
+@@ -199,8 +199,8 @@
+     std::fprintf(stderr, "  host backtrace:\n");
+     std::fflush(stderr);
+     void* frames[64];
+-    int nf = backtrace(frames, 64);
+-    backtrace_symbols_fd(frames, nf, 2);
++    int nf = platform::CaptureBacktrace(frames, 64);
++    platform::WriteBacktrace(frames, nf, 2);
+   };
+   report();
+   std::string path = ReportPath("crash");
+@@ -321,11 +321,11 @@
+   // address in [sp] or the link register) still shows where it was.
+   if (fc.caller) {
+     void* caller = reinterpret_cast<void*>(fc.caller);
+-    backtrace_symbols_fd(&caller, 1, 2);
++    platform::WriteBacktrace(&caller, 1, 2);
+   }
+   void* frames[48];
+-  int nf = backtrace(frames, 48);
+-  backtrace_symbols_fd(frames, nf, 2);
++  int nf = platform::CaptureBacktrace(frames, 48);
++  platform::WriteBacktrace(frames, nf, 2);
+   _exit(4);
+ }
+ }  // namespace
+diff --git a/src/runtime/watchdog.cpp b/src/runtime/watchdog.cpp
+--- a/src/runtime/watchdog.cpp
++++ b/src/runtime/watchdog.cpp
+@@ -1,6 +1,6 @@
+ #include "runtime/watchdog.h"
+ 
+-#include <execinfo.h>
++#include "runtime/host_backtrace.h"
+ #include <fcntl.h>
+ #include <pthread.h>
+ #include <signal.h>
+@@ -76,8 +76,8 @@
+       WriteAll(fd, buf);
+     }
+     void* frames[512];
+-    int n = backtrace(frames, 512);
+-    backtrace_symbols_fd(frames, n, fd);
++    int n = platform::CaptureBacktrace(frames, 512);
++    platform::WriteBacktrace(frames, n, fd);
+   }
+   g_dump_done.store(true);
+ }
+@@ -149,10 +149,10 @@
+ }  // namespace
+ 
+ void StartWatchdog() {
+-  // backtrace() loads libgcc on first use, which must not happen inside
++  // platform::CaptureBacktrace() loads libgcc on first use, which must not happen inside
+   // the signal handler.
+   void* f[2];
+-  backtrace(f, 2);
++  platform::CaptureBacktrace(f, 2);
+   struct sigaction sa{};
+   sa.sa_handler = OnDumpSignal;
+   sa.sa_flags = SA_RESTART;
+diff --git a/src/runtime/host_backtrace.h b/src/runtime/host_backtrace.h
+new file mode 100644
+--- /dev/null
++++ b/src/runtime/host_backtrace.h
+@@ -0,0 +1,61 @@
++#pragma once
++
++#if defined(__ANDROID__)
++#include <algorithm>
++#include <cerrno>
++#include <cstdint>
++#include <cstdio>
++#include <dlfcn.h>
++#include <unwind.h>
++#include <unistd.h>
++#else
++#include <execinfo.h>
++#endif
++
++namespace recomp::platform {
++
++// Bionic exposes execinfo only from API 33. libunwind is part of the NDK
++// runtime on our API 28 baseline. This also avoids a heap-owned symbol list.
++inline int CaptureBacktrace(void** frames, int capacity) {
++#if defined(__ANDROID__)
++  if (capacity <= 0) return 0;
++  struct Cursor { void** frames; int capacity; int count; } cursor{frames, capacity, 0};
++  _Unwind_Backtrace([](_Unwind_Context* context, void* opaque) {
++    auto& cursor = *static_cast<Cursor*>(opaque);
++    const uintptr_t pc = _Unwind_GetIP(context);
++    if (pc) cursor.frames[cursor.count++] = reinterpret_cast<void*>(pc);
++    return cursor.count == cursor.capacity ? _URC_END_OF_STACK : _URC_NO_REASON;
++  }, &cursor);
++  return cursor.count;
++#else
++  return backtrace(frames, capacity);
++#endif
++}
++
++inline void WriteBacktrace(void* const* frames, int count, int fd) {
++#if defined(__ANDROID__)
++  for (int i = 0; i < count; ++i) {
++    Dl_info info{};
++    dladdr(frames[i], &info);
++    char line[768];
++    const int size = std::snprintf(line, sizeof line, "#%02d pc %p %s+0x%zx (%s)\n",
++        i, frames[i], info.dli_sname ? info.dli_sname : "?",
++        reinterpret_cast<uintptr_t>(frames[i]) - reinterpret_cast<uintptr_t>(info.dli_fbase),
++        info.dli_fname ? info.dli_fname : "?");
++    if (size <= 0) continue;
++    size_t remaining = std::min(static_cast<size_t>(size), sizeof line - 1);
++    const char* next = line;
++    while (remaining) {
++      const ssize_t written = write(fd, next, remaining);
++      if (written < 0 && errno == EINTR) continue;
++      if (written <= 0) break;
++      next += written;
++      remaining -= static_cast<size_t>(written);
++    }
++  }
++#else
++  backtrace_symbols_fd(frames, count, fd);
++#endif
++}
++
++}  // namespace recomp::platform

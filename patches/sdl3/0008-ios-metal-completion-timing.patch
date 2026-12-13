@@ -1,0 +1,117 @@
+--- a/src/gpu/metal/SDL_gpu_metal.m
++++ b/src/gpu/metal/SDL_gpu_metal.m
+@@ -27,6 +27,7 @@
+ #include <QuartzCore/CoreAnimation.h>
+ 
+ #include "../SDL_sysgpu.h"
++#include "SDL_nukewar_timing.h" // Nuke War opt-in completion diagnostics
+ 
+ // Defines
+ 
+@@ -532,6 +533,7 @@
+ {
+     CommandBufferCommonHeader common;
+     MetalRenderer *renderer;
++    Uint64 nukewarOwnerFrame;
+ 
+     // Native Handle
+     id<MTLCommandBuffer> handle;
+@@ -633,6 +635,8 @@
+     id<MTLCommandQueue> queue;
+ 
+     bool debugMode;
++    bool nukewarTimingEnabled;
++    NWMetalTiming nukewarTiming;
+     SDL_PropertiesID props;
+     Uint32 allowedFramesInFlight;
+ 
+@@ -3414,6 +3418,25 @@
+     bool cancel)
+ {
+     Uint32 i;
++
++    // Every completed command buffer, including those that never required a
++    // fence wait. Existing SDL cleanup owns submitLock and completion; this
++    // diagnostic introduces no polling, callbacks or synchronization waits.
++    if (renderer->nukewarTimingEnabled && !cancel) {
++        id<MTLCommandBuffer> finished = commandBuffer->fence->commandBuffer;
++        NWMetalTimingWindow w;
++        const bool ok = finished.status == MTLCommandBufferStatusCompleted;
++        if (NWMetalTimingRecord(&renderer->nukewarTiming, true, true, false,
++                SDL_GetTicksNS(), commandBuffer->nukewarOwnerFrame,
++                ok ? finished.GPUStartTime : 0, ok ? finished.GPUEndTime : 0,
++                commandBuffer->windowDataCount != 0, &w)) {
++            SDL_Log("metal-completed: owner_frame=%llu-%llu start_ns=%llu end_ns=%llu completed=%llu valid=%llu invalid=%llu present_buffers=%llu gpu_sum_ms=%.6f",
++                (unsigned long long)w.firstFrame, (unsigned long long)w.lastFrame,
++                (unsigned long long)w.start, (unsigned long long)w.end,
++                (unsigned long long)w.completed, (unsigned long long)w.valid,
++                (unsigned long long)w.invalid, (unsigned long long)w.present, w.gpuMs);
++        }
++    }
+ 
+     // End any active passes
+     if (commandBuffer->renderEncoder) {
+@@ -4079,6 +4102,11 @@
+         if (!METAL_INTERNAL_AcquireFence(renderer, metalCommandBuffer)) {
+             SDL_UnlockMutex(renderer->submitLock);
+             return false;
++        }
++
++        if (renderer->nukewarTimingEnabled) {
++            metalCommandBuffer->nukewarOwnerFrame = (Uint64)SDL_GetNumberProperty(
++                SDL_GetGPUDeviceProperties(renderer->sdlGPUDevice), "nukewar.perf.owner_frame", 0);
+         }
+ 
+         // Give the caller its own reference while submitLock is held, another
+@@ -4589,6 +4617,7 @@
+ 
+         // Allocate and zero out the renderer
+         renderer = (MetalRenderer *)SDL_calloc(1, sizeof(MetalRenderer));
++        renderer->nukewarTimingEnabled = SDL_GetHintBoolean("NUKEWAR_METAL_TIMING", false);
+ 
+         renderer->device = device;
+         renderer->queue = [device newCommandQueue];
+--- /dev/null
++++ b/src/gpu/metal/SDL_nukewar_timing.h
+@@ -0,0 +1,41 @@
++/* Opt-in, allocation-free completed-command metrics. Not a GPU critical path:
++ * command intervals can overlap. Call under SDL's existing submitLock only. */
++#ifndef SDL_NUKEWAR_TIMING_H
++#define SDL_NUKEWAR_TIMING_H
++#include <stdbool.h>
++#include <stdint.h>
++#include <math.h>
++typedef struct NWMetalTimingWindow {
++    uint64_t firstFrame, lastFrame, start, end, completed, valid, invalid, present;
++    double gpuMs;
++} NWMetalTimingWindow;
++typedef struct NWMetalTiming {
++    bool started;
++    NWMetalTimingWindow window;
++} NWMetalTiming;
++static inline bool NWMetalTimingRecord(NWMetalTiming *t, bool enabled,
++    bool completed, bool cancel, uint64_t now, uint64_t frame,
++    double gpuStart, double gpuEnd, bool present, NWMetalTimingWindow *out)
++{
++    if (!enabled || !completed || cancel) return false;
++    if (!t->started) { t->started = true; t->window.start = now; }
++    if (now < t->window.start) return false;
++    NWMetalTimingWindow *w = &t->window;
++    if (!w->completed || frame < w->firstFrame) w->firstFrame = frame;
++    if (!w->completed || frame > w->lastFrame) w->lastFrame = frame;
++    ++w->completed;
++    if (present) ++w->present;
++    double ms = (gpuEnd - gpuStart) * 1000.;
++    if (isfinite(gpuStart) && isfinite(gpuEnd) && gpuStart > 0 && gpuEnd >= gpuStart &&
++        isfinite(ms) && isfinite(w->gpuMs + ms)) {
++        ++w->valid;
++        w->gpuMs += ms;
++    } else ++w->invalid;
++    if (now - w->start < 5000000000ull) return false;
++    w->end = now;
++    *out = *w;
++    *w = (NWMetalTimingWindow){0};
++    w->start = now;
++    return true;
++}
++#endif

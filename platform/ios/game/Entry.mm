@@ -15,6 +15,7 @@
 #include "TouchControls.h"
 #include "Diagnostics.h"
 #include "MouseDiagnostics.h"
+#include "LanDiscovery.h"
 
 int rf_game_main(int, char**);
 namespace {
@@ -130,7 +131,11 @@ int main(int argc, char** argv) {
     RFDiagnosticPhase("game-running");
     SDL_AddEventWatch(RFDiagnosticMouseEvent, nullptr);
     RFInstallTouchControls();
+    RFLanDiscovery* lanDiscovery=[RFLanDiscovery new];
+    [lanDiscovery start];
     const int result = rf_game_main(static_cast<int>(arguments.size()), forwarded.data());
+    std::fprintf(stderr, "ios-entry: complete RunProcess returned result=%d\n", result);
+    [lanDiscovery stop];
     RFUninstallTouchControls();
     SDL_RemoveEventWatch(RFDiagnosticMouseEvent, nullptr);
     RFDiagnosticPhase("game-returned");

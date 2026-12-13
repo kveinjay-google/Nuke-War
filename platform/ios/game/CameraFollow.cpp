@@ -89,6 +89,9 @@ void PumpCameraFollowAt(recomp::Ctx& c,uint64_t now){
   // armed, make no guest calls, and reset smoothing time before reacquisition.
   if(!selection.count){last=0;return;}
   if(!normalSelectionMode(read)){last=0;return;} // ability/build targeting owns camera input
+  for(unsigned i=0;i<selection.count;++i){
+   if(!followCoordinateReady(read,selection.units[i])){last=0;return;}
+  }
   // Millisecond clocks report 15/16 ms at 60 Hz and 8/9 ms at 120 Hz.
   // A 16 ms cutoff skips valid frames, producing visible 30 Hz stepping.
   if(last&&now>=last&&now-last<8)return;

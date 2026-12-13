@@ -1,0 +1,40 @@
+--- a/src/runtime/gfx/gpu_device.cpp
++++ b/src/runtime/gfx/gpu_device.cpp
+@@ -1776,6 +1776,29 @@
+     SDL_GPUFence* f = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+     if (!f) FatalF("gfx: SDL_SubmitGPUCommandBuffer: %s", SDL_GetError());
+     in_flight_.push_back(f);
++#if defined(__ANDROID__)
++    // SDL 3.4.18 WaitForFences also reclaims completed command buffers. Keep
++    // that cleanup, but invoke it once for a contiguous FIFO cohort instead
++    // of repeatedly scanning all submitted buffers for each completed fence.
++    // Both supported submission limits (4/8) fit this fixed bounded array.
++    std::array<SDL_GPUFence*, 8> retired{};
++    Uint32 retire_count = 0;
++    while (retire_count < in_flight_.size() && retire_count < retired.size()) {
++      if (in_flight_.size() - retire_count <= max_in_flight_ &&
++          !SDL_QueryGPUFence(dev_, in_flight_[retire_count])) break;
++      retired[retire_count] = in_flight_[retire_count];
++      ++retire_count;
++    }
++    if (retire_count) {
++      WorkScope work(Work::GpuWait);
++      if (!SDL_WaitForGPUFences(dev_, true, retired.data(), retire_count))
++        FatalF("gfx: SDL_WaitForGPUFences: %s", SDL_GetError());
++      for (Uint32 i = 0; i < retire_count; ++i) {
++        SDL_ReleaseGPUFence(dev_, in_flight_.front());
++        in_flight_.pop_front();
++      }
++    }
++#else
+     while (!in_flight_.empty() &&
+            (in_flight_.size() > max_in_flight_ || SDL_QueryGPUFence(dev_, in_flight_.front()))) {
+       WorkScope work(Work::GpuWait);
+@@ -1783,6 +1806,7 @@
+       SDL_ReleaseGPUFence(dev_, in_flight_.front());
+       in_flight_.pop_front();
+     }
++#endif
+   }
+ 
+   void Flush() {

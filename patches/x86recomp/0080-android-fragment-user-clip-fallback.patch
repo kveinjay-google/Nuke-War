@@ -1,0 +1,150 @@
+--- a/src/runtime/gfx/shaders/ff.vert
++++ b/src/runtime/gfx/shaders/ff.vert
+@@ -68,11 +68,16 @@
+ out gl_PerVertex {
+   vec4 gl_Position;
+   float gl_PointSize;
+-#if !defined(FF_SCREEN) && !defined(FF_NO_CLIP)
++#if !defined(FF_SCREEN) && !defined(FF_NO_CLIP) && !defined(FF_FRAGMENT_CLIP)
+   float gl_ClipDistance[8];
+ #endif
+ };
+ 
++#ifdef FF_FRAGMENT_CLIP
++// Perspective-correct interpolation preserves the user-plane half spaces.
++layout(location = 13) out vec4 o_clip0;
++layout(location = 14) out vec4 o_clip1;
++#endif
+ layout(location = 0) out vec4 o_diff;
+ layout(location = 1) out vec4 o_spec;
+ layout(location = 2) flat out vec4 o_diff_flat;
+@@ -257,10 +262,18 @@
+     o_t[s] = t;
+   }
+ 
+-#if !defined(FF_SCREEN) && !defined(FF_NO_CLIP)
++#if !defined(FF_SCREEN) && !defined(FF_NO_CLIP) && !defined(FF_FRAGMENT_CLIP)
+   for (int i = 0; i < 8; i++)
+     gl_ClipDistance[i] = (FF_POSITION != 1 && (u.mode4.z & (1 << i)) != 0)
+                              ? dot(u.clip[i], view_pos) : 1.0;
+ #endif
++#ifdef FF_FRAGMENT_CLIP
++  for (int i = 0; i < 8; ++i) {
++    float distance = (FF_POSITION != 1 && (u.mode4.z & (1 << i)) != 0)
++                         ? dot(u.clip[i], view_pos) : 1.0;
++    if (i < 4) o_clip0[i] = distance;
++    else o_clip1[i - 4] = distance;
++  }
++#endif
+   gl_PointSize = u.layout2.y >= 0 ? Rf(base + u.layout2.y) : u.point.x;
+ }
+--- a/src/runtime/gfx/shaders/ff.frag
++++ b/src/runtime/gfx/shaders/ff.frag
+@@ -31,6 +31,10 @@
+ layout(set = 2, binding = 6) uniform sampler2D tx6;
+ layout(set = 2, binding = 7) uniform sampler2D tx7;
+ 
++#ifdef FF_FRAGMENT_CLIP
++layout(location = 13) in vec4 i_clip0;
++layout(location = 14) in vec4 i_clip1;
++#endif
+ layout(location = 0) in vec4 i_diff;
+ layout(location = 1) in vec4 i_spec;
+ layout(location = 2) flat in vec4 i_diff_flat;
+@@ -107,6 +111,9 @@
+ }
+ 
+ void main() {
++#ifdef FF_FRAGMENT_CLIP
++  if (any(lessThan(i_clip0, vec4(0.0))) || any(lessThan(i_clip1, vec4(0.0)))) discard;
++#endif
+   vec4 diff = u.mode2.x != 0 ? i_diff_flat : i_diff;
+   vec4 spec = u.mode2.x != 0 ? i_spec_flat : i_spec;
+   vec4 cur = diff, temp = vec4(0.0);
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -305,6 +305,13 @@
+       DEPENDS "${_src}" VERBATIM)
+   endif()
+   if(ANDROID)
++    set(_fragment_clip "${_shader_dir}/ff_fragment_clip_${_stage}.h")
++    add_custom_command(OUTPUT "${_fragment_clip}"
++      COMMAND "${CMAKE_COMMAND}" -E make_directory "${_shader_dir}"
++      COMMAND "${RECOMP_GLSLANG}" -V --target-env vulkan1.0 --quiet -DFF_FRAGMENT_CLIP
++              --vn ${_shader_name_${_stage}}FragmentClip -o "${_fragment_clip}" "${_src}"
++      DEPENDS "${_src}" VERBATIM)
++    target_sources(recomp_gfx PRIVATE "${_fragment_clip}")
+     set(_screen "${_shader_dir}/ff_screen_${_stage}.h")
+     add_custom_command(OUTPUT "${_screen}"
+       COMMAND "${CMAKE_COMMAND}" -E make_directory "${_shader_dir}"
+--- a/src/runtime/gfx/gpu_device.cpp
++++ b/src/runtime/gfx/gpu_device.cpp
+@@ -44,6 +44,8 @@
+ #include "ff_frag.h"
+ #include "ff_vert.h"
+ #ifdef __ANDROID__
++#include "ff_fragment_clip_vert.h"
++#include "ff_fragment_clip_frag.h"
+ #include "ff_screen_vert.h"
+ #include "ff_Single_vert.h"
+ #include "ff_Multi_vert.h"
+@@ -352,7 +354,24 @@
+     const char* entry = "main";
+     size_t vs_size = sizeof kFfVert, fs_size = sizeof kFfFrag;
+ #endif
++#ifdef __ANDROID__
++    bool fragment_clip = false;
++#endif
+     dev_ = SDL_CreateGPUDevice(format, false, nullptr);
++#ifdef __ANDROID__
++    if (!dev_) {
++      WarnF("gfx: native GPU creation failed: %s; trying fragment user-plane clipping\n", SDL_GetError());
++      const SDL_PropertiesID props = SDL_CreateProperties();
++      if (props) {
++        SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
++        SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
++        dev_ = SDL_CreateGPUDeviceWithProperties(props);
++        SDL_DestroyProperties(props);
++        fragment_clip = dev_ != nullptr;
++      }
++      if (fragment_clip) WarnF("gfx: fragment user-plane clipping fallback active\n");
++    }
++#endif
+     if (!dev_) {
+       WarnF("gfx: SDL_CreateGPUDevice: %s\n", SDL_GetError());
+       return false;
+@@ -364,6 +383,12 @@
+     SDL_GPUShaderCreateInfo vs{};
+     vs.code = reinterpret_cast<const Uint8*>(kFfVert);
+     vs.code_size = vs_size;
++#ifdef __ANDROID__
++    if (fragment_clip) {
++      vs.code = reinterpret_cast<const Uint8*>(kFfVertFragmentClip);
++      vs.code_size = sizeof kFfVertFragmentClip;
++    }
++#endif
+     vs.entrypoint = entry;
+     vs.format = format;
+     vs.stage = SDL_GPU_SHADERSTAGE_VERTEX;
+@@ -373,6 +398,12 @@
+     SDL_GPUShaderCreateInfo fs = vs;
+     fs.code = reinterpret_cast<const Uint8*>(kFfFrag);
+     fs.code_size = fs_size;
++#ifdef __ANDROID__
++    if (fragment_clip) {
++      fs.code = reinterpret_cast<const Uint8*>(kFfFragFragmentClip);
++      fs.code_size = sizeof kFfFragFragmentClip;
++    }
++#endif
+     fs.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+     fs.num_storage_buffers = 0;
+     fs.num_samplers = 8;
+@@ -381,7 +412,7 @@
+ 
+ #ifdef __ANDROID__
+     const char* gpu = SDL_GetStringProperty(SDL_GetGPUDeviceProperties(dev_), SDL_PROP_GPU_DEVICE_NAME_STRING, "");
+-    if (std::strstr(gpu, "Maleoon")) {
++    if (!fragment_clip && std::strstr(gpu, "Maleoon")) {
+       vs.code = reinterpret_cast<const Uint8*>(kFfVertScreen);
+       vs.code_size = sizeof kFfVertScreen;
+       fs.code = reinterpret_cast<const Uint8*>(kFfFragScreen);

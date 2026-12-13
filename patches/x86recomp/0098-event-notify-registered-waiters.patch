@@ -1,0 +1,23 @@
+--- a/src/runtime/hle/kernel32_sync.cpp
++++ b/src/runtime/hle/kernel32_sync.cpp
+@@ -185,14 +185,18 @@
+ bool SignalEventHandle(uint32_t h, bool pulse) {
+   auto e = std::dynamic_pointer_cast<EventObject>(GetHandle(h));
+   if (!e) return false;
++  bool notify = false;
+   {
+     std::lock_guard<std::mutex> l(g_wait_mu);
+     if (pulse)
+       e->Pulse();
+     else
+       e->signalled = true;
+-  }
+-  SignalChanged();
++    // Wait registration and event state share this lock. A later waiter
++    // observes the stored signal before sleeping; unrelated waits need no wake.
++    notify = !e->waiters.empty();
++  }
++  if (notify) SignalChanged();
+   return true;
+ }
+ 

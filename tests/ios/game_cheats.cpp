@@ -22,6 +22,13 @@ void check(bool value,const char* label){if(!value){std::fprintf(stderr,"FAIL %s
 int main(){using namespace refrozen::ios;using namespace recomp;
  const char* expected[]={"greedisgood 500","keysersoze 500","leafittome 500","warpten","iseedeadpeople","whosyourdaddy","thereisnospoon","pointbreak","strengthandhonor","itvexesme","whoisjohngalt","sharpandshiny","synergy","riseandshine","lightsout","daylightsavings 12","iocainepowder","thedudeabides","tenthleveltaurenchieftain","motherland human 1","allyourbasearebelongtous","somebodysetusupthebomb"};
  check(cheatCatalogue.size()==std::size(expected),"catalogue size");
+ check(std::string_view(cheatCatalogue[5].zh)=="无敌"&&std::string_view(cheatCatalogue[5].en)=="Invincibility","invincibility has a clear bilingual action");
+ check(std::string_view(cheatCatalogue[3].zh)=="快速生产与建造"&&std::string_view(cheatCatalogue[3].en)=="Fast production & construction","production and construction share one original toggle");
+ check(cheatQuickActions==std::array<size_t,6>{5,3,7,0,4,6},"invincibility and production lead quick actions");
+ std::array<unsigned,22> occurrences{};
+ for(auto i:cheatQuickActions){check(i<19,"quick actions exclude destructive commands");++occurrences[i];}
+ for(size_t i=0;i<19;++i)if(!isQuickCheat(i))++occurrences[i];
+ for(size_t i=0;i<19;++i)check(occurrences[i]==1,"each safe cheat appears exactly once");
  for(size_t i=0;i<std::size(expected);++i){auto s=buildCheat(i,cheatCatalogue[i].argument==CheatArgument::Amount?"500":cheatCatalogue[i].argument==CheatArgument::Hour?"12":"1",0);check(s&&*s==expected[i],"original command spelling and parameters");check(cheatCatalogue[i].zh[0]&&cheatCatalogue[i].en[0],"bilingual labels");}
  check(!buildCheat(999,"1",0),"closed whitelist");
  for(auto s:{"-1","1000001","1;warpten","1\nwarpten","1.5","","4294967296"," 1"})check(!buildCheat(0,s,0),"bounded decimal parameter");
@@ -34,11 +41,12 @@ int main(){using namespace refrozen::ios;using namespace recomp;
  PumpGameCheats(c);unchanged();auto snap=gameCheats.snapshot();check(snap.availability==CheatAvailability::Ready,"offline map available");
  check(gameCheats.submit(snap.epoch,0,"900",0),"valid request queued");check(!gameCheats.submit(snap.epoch,1,"1",0),"bounded queue");
  thread.tid=8;PumpGameCheats(c);check(commands==0&&gameCheats.snapshot().epoch==snap.epoch,"owner thread guard");thread.tid=7;PumpGameCheats(c);unchanged();check(commands==1&&buffer=="greedisgood 900"&&gameCheats.snapshot().result==CheatResult::Accepted,"original parser acknowledgement");
- check(gameCheats.submit(snap.epoch,3,"",0),"toggle queued");network=1;PumpGameCheats(c);unchanged();check(commands==1&&gameCheats.snapshot().availability==CheatAvailability::Network,"network guard at execution");
- check(!gameCheats.submit(snap.epoch,3,"",0),"stale epoch guard");network=0;replay=1;PumpGameCheats(c);check(commands==1&&gameCheats.snapshot().availability==CheatAvailability::Replay,"replay guard");
- replay=0;PumpGameCheats(c);snap=gameCheats.snapshot();check(gameCheats.submit(snap.epoch,3,"",0),"new session queued");memory[0x6FAB65F4]=0x4000;PumpGameCheats(c);check(commands==1,"map transition discards pending");
+ check(gameCheats.submit(snap.epoch,5,"",0),"invincibility queued");PumpGameCheats(c);unchanged();check(buffer=="whosyourdaddy"&&commands==2,"invincibility reaches original dispatcher");
+ check(gameCheats.submit(snap.epoch,3,"",0),"toggle queued");network=1;PumpGameCheats(c);unchanged();check(commands==2&&gameCheats.snapshot().availability==CheatAvailability::Network,"network guard at execution");
+ check(!gameCheats.submit(snap.epoch,3,"",0),"stale epoch guard");network=0;replay=1;PumpGameCheats(c);check(commands==2&&gameCheats.snapshot().availability==CheatAvailability::Replay,"replay guard");
+ replay=0;PumpGameCheats(c);snap=gameCheats.snapshot();check(gameCheats.submit(snap.epoch,3,"",0),"new session queued");memory[0x6FAB65F4]=0x4000;PumpGameCheats(c);check(commands==2,"map transition discards pending");
  check(!gameCheats.submit(snap.epoch,3,"",0),"old map epoch rejected while ready");
- snap=gameCheats.snapshot();recognized=0;check(gameCheats.submit(snap.epoch,18,"",0),"music queued");PumpGameCheats(c);check(commands==2&&gameCheats.snapshot().result==CheatResult::Unrecognized,"guest rejection not success");
+ snap=gameCheats.snapshot();recognized=0;check(gameCheats.submit(snap.epoch,18,"",0),"music queued");PumpGameCheats(c);check(commands==3&&gameCheats.snapshot().result==CheatResult::Unrecognized,"guest rejection not success");
  snap=gameCheats.snapshot();fault=true;check(gameCheats.submit(snap.epoch,3,"",0),"fault queued");try{PumpGameCheats(c);check(false,"exception propagated");}catch(const std::runtime_error&){}unchanged();check(gameCheats.snapshot().result==CheatResult::Failed,"exception acknowledgement");fault=false;
  ResetGameCheats();check(!gameCheats.submit(snap.epoch,3,"",0),"reset invalidates requests");
  thread.tid=9;PumpGameCheats(c);check(gameCheats.snapshot().availability==CheatAvailability::Ready,"process reset releases old owner");

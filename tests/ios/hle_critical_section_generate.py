@@ -12,6 +12,7 @@ import test_loader as t
 
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--out', type=pathlib.Path, required=True)
+p.add_argument('--threaded', action='store_true')
 a = p.parse_args()
 out = a.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
@@ -22,9 +23,11 @@ iat, imp = d.imports([
     ('kernel32.dll', ['VirtualAlloc', 'VirtualProtect', 'VirtualFree', 'ExitProcess',
                      'InitializeCriticalSection', 'InitializeCriticalSectionAndSpinCount',
                      'EnterCriticalSection', 'TryEnterCriticalSection', 'LeaveCriticalSection',
-                     'InterlockedIncrement']),
+                     'InterlockedIncrement', 'CreateThread', 'WaitForSingleObject',
+                     'CloseHandle', 'DeleteCriticalSection', 'Sleep']),
     ('cstest.dll', ['Mode', 'Operation', 'Address', 'BadPage', 'Snapshot',
-                    'Inspect', 'RestoreFixturePage', 'Finish'])])
+                    'Inspect', 'RestoreFixturePage', 'Finish', 'ThreadCheck',
+                    'AwaitWorkers', 'WorkerReady'])])
 K = lambda n: hex(iat[('kernel32.dll', n)])
 H = lambda n: hex(iat[('cstest.dll', n)])
 src = f'''
@@ -201,6 +204,10 @@ continuation:
  push 0
  call dword ptr [{K('ExitProcess')}]
 '''
+if a.threaded:
+    sys.path.insert(0, str(ROOT / 'tests/ios'))
+    from packed_cs_asm import source
+    src = source(K, H)
 (out / 'm.s').write_text('.intel_syntax noprefix\n.text\n' + src)
 subprocess.run(['xcrun', 'clang', '-target', 'i386-unknown-linux-gnu', '-c',
                 str(out / 'm.s'), '-o', str(out / 'm.o')], check=True)
@@ -216,10 +223,10 @@ text = next(elf[h[4]:h[4] + h[5]] for h in headers
 (sym / 'functions.tsv').write_text(
     'entry\tmin\tmax\tchunks\tthunk\tnoreturn\tcallconv\tname\n' +
     ''.join(f'{v:08X}\t{v:08X}\t{v:08X}\t1\t0\t0\t__stdcall\tFUN_{v:08X}\n'
-            for v in [0x401000, 0x401400, 0x401800, 0x401C00]))
+            for v in ([0x401000, 0x401800, 0x401C00] if a.threaded else [0x401000, 0x401400, 0x401800, 0x401C00])))
 (sym / 'jumptables.tsv').write_text('jmp\ttargets\n')
 (sym / 'exports.tsv').write_text('va\tkind\tmangled\tdemangled\n')
-(sym / 'm.manifest').write_text('resume 00401BE0\n')
+(sym / 'm.manifest').write_text('' if a.threaded else 'resume 00401BE0\n')
 subprocess.run([str(ROOT / 'build/host-tools/lifter/recomp_lift'), '--exe', str(out / 't.exe'),
                 '--symbols', str(sym), '--manifest', str(sym / 'm.manifest'),
                 '--out', str(out / 'lifted')], check=True)

@@ -12,11 +12,11 @@ inline constexpr std::array<CheatEntry,22> cheatCatalogue{{
  {"greedisgood","增加黄金和木材","Add gold & lumber",CheatArgument::Amount},
  {"keysersoze","增加黄金","Add gold",CheatArgument::Amount},
  {"leafittome","增加木材","Add lumber",CheatArgument::Amount},
- {"warpten","加速建造 · 切换","Fast building · Toggle",CheatArgument::None},
+ {"warpten","快速生产与建造","Fast production & construction",CheatArgument::None},
  {"iseedeadpeople","地图全开 · 切换","Reveal map · Toggle",CheatArgument::None},
- {"whosyourdaddy","无敌与一击必杀 · 切换","Invincibility & one-hit kills · Toggle",CheatArgument::None},
+ {"whosyourdaddy","无敌","Invincibility",CheatArgument::None},
  {"thereisnospoon","无限魔法 · 切换","Unlimited mana · Toggle",CheatArgument::None},
- {"pointbreak","解除人口限制 · 切换","No food limit · Toggle",CheatArgument::None},
+ {"pointbreak","忽略食物供给 · 切换","Ignore food supply · Toggle",CheatArgument::None},
  {"strengthandhonor","失败后继续 · 切换","Keep playing after defeat · Toggle",CheatArgument::None},
  {"itvexesme","禁止自动胜利 · 切换","Disable victory conditions · Toggle",CheatArgument::None},
  {"whoisjohngalt","快速研究 · 切换","Fast research · Toggle",CheatArgument::None},
@@ -32,6 +32,10 @@ inline constexpr std::array<CheatEntry,22> cheatCatalogue{{
  {"allyourbasearebelongtous","直接胜利","Instant victory",CheatArgument::None,true},
  {"somebodysetusupthebomb","直接失败","Instant defeat",CheatArgument::None,true}
 }};
+// One entry per original switch: production and construction must not be two
+// independently labelled toggles for the same warpten command.
+inline constexpr std::array<size_t,6> cheatQuickActions{5,3,7,0,4,6};
+inline constexpr bool isQuickCheat(size_t index){for(auto i:cheatQuickActions)if(i==index)return true;return false;}
 inline std::optional<std::string> buildCheat(size_t index,std::string_view parameter,unsigned race){
  if(index>=cheatCatalogue.size())return {};
  const auto& entry=cheatCatalogue[index];std::string command=entry.command;

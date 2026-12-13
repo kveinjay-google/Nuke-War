@@ -5,6 +5,19 @@
 using namespace refrozen::ios;
 void expect(bool ok,const char* what){if(!ok){fprintf(stderr,"FAIL %s\n",what);exit(1);}}
 int main(){
+  // Original TFT EnableUserControl (6F3B3880 -> 6F2FC0F0) writes
+  // CGameUI+0x1ac. CinematicModeBJ disables it, then restores it.
+  uint32_t control=0; int reads=0;
+  auto readControl=[&](uint32_t address,uint32_t& value){++reads;if(address!=0x100001ac)return false;value=control;return true;};
+  expect(!guestUserControlEnabled(0x10000000,readControl),"cinematic hides virtual controls");
+  control=1;
+  expect(guestUserControlEnabled(0x10000000,readControl),"gameplay restores virtual controls");
+  control=0;
+  expect(!guestUserControlEnabled(0x10000000,readControl),"later cinematic hides controls again");
+  const int previousReads=reads;
+  expect(!guestUserControlEnabled(0,readControl)&&!guestUserControlEnabled(UINT32_MAX-0x100,readControl)&&reads==previousReads,"invalid UI pointer never read");
+  expect(!guestUserControlEnabled(0x20000000,readControl),"unreadable control state keeps overlay hidden");
+
   for(long state:{-1L,0L,1L,2L,3L,2147483647L})
     expect(thermalFrameLimit(state)==0,"system manages thermal pressure without app frame cap");
   expect(keepDisplayAwake(true,true),"active game keeps display awake");

@@ -1,0 +1,15 @@
+--- a/src/runtime/gfx/gpu_device.cpp
++++ b/src/runtime/gfx/gpu_device.cpp
+@@ -415,7 +415,11 @@
+ #if defined(__ANDROID__) || defined(__APPLE__)
+ #ifdef __ANDROID__
+     const char* gpu = SDL_GetStringProperty(SDL_GetGPUDeviceProperties(dev_), SDL_PROP_GPU_DEVICE_NAME_STRING, "");
+-    const bool specialize = !fragment_clip && std::strstr(gpu, "Maleoon");
++    // The 750 path is measured on Xiaomi 14 Ultra; keep other Adreno
++    // generations on the full shader until tested. Fragment-clip devices need
++    // their separate shader interface and must never use these variants.
++    const bool specialize = !fragment_clip &&
++        (std::strstr(gpu, "Maleoon") || std::strcmp(gpu, "Adreno (TM) 750") == 0);
+     constexpr size_t terminator = 0;  // SPIR-V bytes
+ #else
+     const bool specialize = true;

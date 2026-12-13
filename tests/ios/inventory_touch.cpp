@@ -6,10 +6,10 @@ using namespace refrozen::ios::popup;
 void check(bool ok,const char* why){if(!ok){fprintf(stderr,"FAIL %s\n",why);exit(1);}}
 int main(){
  InventoryGesture g;
- g.begin({100,100},1000);check(g.end({101,102},1100)==InventoryGesture::Arm,"inventory tap arms drop without item use");
+ g.begin({100,100},1000);check(g.end({101,102},1100)==InventoryGesture::Use,"inventory tap uses item instead of dropping");
  g.begin({100,100},1000);g.move({100,100},1550);g.move({200,200},1600);
  check(g.end({300,300},1700)==InventoryGesture::Drop,"hold then drag releases drop target");
- g.begin({100,100},1000);g.move({110,100},1100);check(g.end({300,300},1700)==InventoryGesture::None,"early inventory drag never uses or drops");
+ g.begin({100,100},1000);g.move({110,100},1100);check(g.end({300,300},1700)==InventoryGesture::Drop,"direct inventory drag drops without hold delay");
  g.begin({100,100},1000);g.cancel();check(g.end({101,102},1100)==InventoryGesture::None,"second finger and lifecycle cancel inventory");
  g.begin({100,100},1000);check(g.end({300,300},1700)==InventoryGesture::None,"final jump without observed hold never drops");
  g.begin({100,100},1000);g.move({NAN,100},1600);check(g.end({100,100},1700)==InventoryGesture::None,"nonfinite inventory point rejected");
@@ -21,6 +21,7 @@ int main(){
  g.begin({100,100},1000);g.move({110,100},1100);check(!g.inspect(),"early movement cancels inventory inspection");
  g.begin({100,100},1000);g.cancel();check(!g.inspect(),"cancelled inventory never inspects");
  g.begin({100,100},1000);g.move({NAN,100},1100);check(g.end({100,100},1200)==InventoryGesture::None,"nonfinite inventory point rejected");
+ g.begin({100,100},1000);g.move({150,100},1100);g.move({100,100},1200);check(g.end({100,100},1250)==InventoryGesture::None,"drag back to origin cancels without use");
  std::map<uint32_t,uint32_t> m;inventoryFixture(m);
  auto read=[&](uint32_t p,uint32_t& v){auto i=m.find(p);if(i==m.end())return false;v=i->second;return true;};
  auto inv=readInventory(read);check(inv.valid&&inv.cells[5].button==0x33a00,"six actual inventory frames and slot order");

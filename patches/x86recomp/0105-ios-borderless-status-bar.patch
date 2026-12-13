@@ -1,0 +1,27 @@
+--- a/src/runtime/hle/present.cpp
++++ b/src/runtime/hle/present.cpp
+@@ -139,14 +139,21 @@
+ }
+ 
+ uint64_t GfxWindowFlags() {
++  // UIKit's SDL controller hides the system status bar for borderless windows.
++  // Guest Win32 fullscreen transitions must not expose clock/Wi-Fi on iOS.
++#if defined(SDL_PLATFORM_IOS)
++  constexpr uint64_t chrome = SDL_WINDOW_BORDERLESS;
++#else
++  constexpr uint64_t chrome = 0;
++#endif
+   switch (GfxBackend()) {
+     case gfx::Backend::D3D9:
+-      return SDL_WINDOW_VULKAN;  // dxvk's SDL3 WSI makes a Vulkan surface
++      return chrome | SDL_WINDOW_VULKAN;  // dxvk's SDL3 WSI makes a Vulkan surface
+     case gfx::Backend::Gpu:
+ #if defined(__APPLE__)
+-      return SDL_WINDOW_METAL;
++      return chrome | SDL_WINDOW_METAL;
+ #else
+-      return SDL_WINDOW_VULKAN;
++      return chrome | SDL_WINDOW_VULKAN;
+ #endif
+   }
+   return 0;

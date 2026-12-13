@@ -9,7 +9,8 @@ class Licenses(unittest.TestCase):
   entries=json.loads((LEGAL/'catalog.json').read_text())
   by_id={e['id']:e for e in entries}
   self.assertEqual(set(by_id),{'refrozen','x86recomp','sdl','ffmpeg','glslang','spirvtools','spirvheaders','spirvcross','softfloat','llvm','zydis','stormlib'})
-  for key in ['zydis','stormlib']:self.assertEqual(by_id[key]['scope'],'host')
+  self.assertEqual(by_id['zydis']['scope'],'host')
+  self.assertEqual(by_id['stormlib']['scope'],'runtime')
   for entry in entries:
    for field in ['zh','en','role_zh','role_en']:self.assertTrue(entry[field])
    self.assertTrue(entry['url'].startswith('https://'))

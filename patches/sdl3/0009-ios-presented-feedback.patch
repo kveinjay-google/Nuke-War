@@ -1,0 +1,218 @@
+--- a/src/gpu/metal/SDL_gpu_metal.m
++++ b/src/gpu/metal/SDL_gpu_metal.m
+@@ -34,6 +34,8 @@
+ #define METAL_FIRST_VERTEX_BUFFER_SLOT 14
+ #define WINDOW_PROPERTY_DATA           "SDL.internal.gpu.metal.data"
+ #define SDL_GPU_SHADERSTAGE_COMPUTE    2
++
++#include "SDL_nukewar_presented_objc.h" // Nuke War optional displayed-frame feedback
+ 
+ #define TRACK_RESOURCE(resource, type, array, count, capacity)   \
+     do {                                                         \
+@@ -466,6 +468,7 @@
+     MetalTextureContainer textureContainer;
+     SDL_GPUFence *inFlightFences[MAX_FRAMES_IN_FLIGHT];
+     Uint32 frameCounter;
++    void *nukewarPresentedState; // ARC owner, retained per CAMetalLayer
+ } MetalWindowData;
+ 
+ typedef struct MetalShader
+@@ -3699,6 +3702,9 @@
+ 
+     windowData->layer = (__bridge CAMetalLayer *)(SDL_Metal_GetLayer(windowData->view));
+     windowData->layer.device = renderer->device;
++    if (renderer->nukewarTimingEnabled) {
++        windowData->nukewarPresentedState = (void *)CFBridgingRetain([NWPresentedState new]);
++    }
+ #ifdef SDL_PLATFORM_MACOS
+     if (@available(macOS 10.13, *)) {
+         windowData->layer.displaySyncEnabled = (presentMode != SDL_GPU_PRESENTMODE_IMMEDIATE);
+@@ -3854,6 +3860,10 @@
+         }
+         SDL_UnlockMutex(renderer->windowLock);
+ 
++        // The callback captures the Objective-C state strongly, never this
++        // window/renderer storage. Outstanding callbacks can finish safely.
++        (void)CFBridgingRelease(windowData->nukewarPresentedState);
++        windowData->nukewarPresentedState = NULL;
+         windowData->layer = nil;
+         windowData->drawable = nil;
+         windowData->texture.handle = nil;
+@@ -4119,6 +4129,7 @@
+         // Enqueue present requests, if applicable
+         for (Uint32 i = 0; i < metalCommandBuffer->windowDataCount; i += 1) {
+             MetalWindowData *windowData = metalCommandBuffer->windowDatas[i];
++            NWPresentedAttach(windowData->drawable, (__bridge NWPresentedState *)windowData->nukewarPresentedState);
+             [metalCommandBuffer->handle presentDrawable:windowData->drawable];
+             windowData->drawable = nil;
+ 
+--- /dev/null
++++ b/src/gpu/metal/SDL_nukewar_presented.h
+@@ -0,0 +1,93 @@
++/* Optional, bounded per-CAMetalLayer displayed-time measurements. */
++#ifndef SDL_NUKEWAR_PRESENTED_H
++#define SDL_NUKEWAR_PRESENTED_H
++#include <stdbool.h>
++#include <stdint.h>
++#include <math.h>
++#include <stdlib.h>
++#include <string.h>
++#define NW_PRESENTED_CAPACITY 2048u
++#define NW_PRESENTED_BINS 513u
++typedef struct NWPresentedSample { uint64_t id; double time; } NWPresentedSample;
++typedef struct NWPresentedWindow {
++    uint64_t intervals, skipped, invalid, overflow, gt33, gt50, gt100;
++    uint64_t histogram[NW_PRESENTED_BINS];
++    double durationMs, firstTime, lastTime, maxMs;
++} NWPresentedWindow;
++typedef struct NWPresented {
++    NWPresentedSample samples[NW_PRESENTED_CAPACITY];
++    unsigned count;
++    uint64_t skipped, invalid, overflow;
++    bool havePrevious;
++    NWPresentedSample previous;
++} NWPresented;
++static inline void NWPresentedAdd(NWPresented *t, bool enabled, uint64_t id, double time)
++{
++    if (!enabled) return;
++    if (!isfinite(time) || time < 0) { ++t->invalid; return; }
++    if (time == 0) { ++t->skipped; return; }
++    if (t->count == NW_PRESENTED_CAPACITY) { ++t->overflow; return; }
++    t->samples[t->count++] = (NWPresentedSample){id, time};
++}
++static inline int NWPresentedCompare(const void *left, const void *right)
++{
++    const double a = ((const NWPresentedSample *)left)->time;
++    const double b = ((const NWPresentedSample *)right)->time;
++    return (a > b) - (a < b);
++}
++static inline bool NWPresentedFlush(NWPresented *t, NWPresentedWindow *out)
++{
++    memset(out, 0, sizeof(*out));
++    out->skipped = t->skipped;
++    out->invalid = t->invalid;
++    out->overflow = t->overflow;
++    qsort(t->samples, t->count, sizeof(t->samples[0]), NWPresentedCompare);
++    NWPresentedSample previous = t->previous;
++    bool havePrevious = t->havePrevious;
++    for (unsigned i = 0; i < t->count; ++i) {
++        NWPresentedSample current = t->samples[i];
++        if (havePrevious) {
++            if (current.id <= previous.id || current.time <= previous.time) {
++                ++out->invalid;
++                break;
++            }
++            const double ms = (current.time - previous.time) * 1000.;
++            if (!isfinite(ms) || !isfinite(out->durationMs + ms)) {
++                ++out->invalid;
++                break;
++            }
++            // Quarter-millisecond upper bounds. A sub-nanosecond tolerance
++            // prevents decimal timestamp roundoff from adding a whole bin.
++            const double scaled = ceil(ms * 4. - 1.e-7);
++            const unsigned bin = scaled >= NW_PRESENTED_BINS - 1
++                ? NW_PRESENTED_BINS - 1 : (unsigned)fmax(1., scaled);
++            ++out->histogram[bin];
++            ++out->intervals;
++            out->durationMs += ms;
++            if (ms > out->maxMs) out->maxMs = ms;
++            if (ms > 100. / 3. + 1.e-7) ++out->gt33;
++            if (ms > 50. + 1.e-7) ++out->gt50;
++            if (ms > 100. + 1.e-7) ++out->gt100;
++        } else {
++            out->firstTime = current.time;
++        }
++        if (out->firstTime == 0) out->firstTime = previous.time;
++        previous = current;
++        havePrevious = true;
++        out->lastTime = current.time;
++    }
++    const bool valid = out->invalid == 0 && out->overflow == 0;
++    if (!valid) {
++        // Partial intervals cannot be used as a successful measurement.
++        out->intervals = 0;
++        out->durationMs = out->firstTime = out->lastTime = out->maxMs = 0;
++        out->gt33 = out->gt50 = out->gt100 = 0;
++        memset(out->histogram, 0, sizeof(out->histogram));
++    }
++    t->havePrevious = valid && havePrevious;
++    t->previous = previous;
++    t->count = 0;
++    t->skipped = t->invalid = t->overflow = 0;
++    return valid;
++}
++#endif
+--- /dev/null
++++ b/src/gpu/metal/SDL_nukewar_presented_objc.h
+@@ -0,0 +1,71 @@
++/* ARC-owned state; no renderer/window pointer may escape into a callback. */
++#ifndef SDL_NUKEWAR_PRESENTED_OBJC_H
++#define SDL_NUKEWAR_PRESENTED_OBJC_H
++#include "SDL_nukewar_presented.h"
++static SDL_AtomicInt NWPresentedLayerCounter;
++@interface NWPresentedState : NSObject
++{
++    SDL_Mutex *_lock;
++    NWPresented _samples;
++    Uint64 _start;
++    Uint64 _sequence;
++    int _layerID;
++    bool _started;
++}
++- (void)record:(id<MTLDrawable>)drawable;
++@end
++@implementation NWPresentedState
++- (instancetype)init
++{
++    self = [super init];
++    if (self) {
++        _lock = SDL_CreateMutex();
++        if (!_lock) return nil;
++        _layerID = SDL_AddAtomicInt(&NWPresentedLayerCounter, 1) + 1;
++    }
++    return self;
++}
++- (void)dealloc
++{
++    if (_lock) SDL_DestroyMutex(_lock);
++}
++- (void)record:(id<MTLDrawable>)drawable
++{
++    SDL_LockMutex(_lock);
++    const Uint64 now = SDL_GetTicksNS();
++    if (!_started) { _started = true; _start = now; }
++    NWPresentedAdd(&_samples, true, drawable.drawableID, drawable.presentedTime);
++    if (now >= _start && now - _start >= 5000000000ull) {
++        NWPresentedWindow w;
++        bool valid = NWPresentedFlush(&_samples, &w);
++        char histogram[8192] = {0};
++        size_t offset = 0;
++        for (unsigned i = 0; i < NW_PRESENTED_BINS; ++i) {
++            if (!w.histogram[i]) continue;
++            const int n = SDL_snprintf(histogram + offset, sizeof(histogram) - offset,
++                "%s%u:%llu", offset ? "," : "", i, (unsigned long long)w.histogram[i]);
++            if (n < 0 || (size_t)n >= sizeof(histogram) - offset) { valid = false; break; }
++            offset += (size_t)n;
++        }
++        SDL_Log("metal-presented: layer=%d seq=%llu start_ns=%llu end_ns=%llu epoch_end_ms=%.3f valid=%u intervals=%llu skipped=%llu invalid=%llu overflow=%llu duration_ms=%.6f first_time=%.9f last_time=%.9f max_ms=%.6f gt33=%llu gt50=%llu gt100=%llu hist=%s",
++            _layerID, (unsigned long long)++_sequence,
++            (unsigned long long)_start, (unsigned long long)now,
++            NSDate.date.timeIntervalSince1970 * 1000., valid ? 1u : 0u,
++            (unsigned long long)w.intervals, (unsigned long long)w.skipped,
++            (unsigned long long)w.invalid, (unsigned long long)w.overflow,
++            w.durationMs, w.firstTime, w.lastTime, w.maxMs,
++            (unsigned long long)w.gt33, (unsigned long long)w.gt50,
++            (unsigned long long)w.gt100, histogram);
++        _start = now;
++    }
++    SDL_UnlockMutex(_lock);
++}
++@end
++static void NWPresentedAttach(id<MTLDrawable> drawable, NWPresentedState *state)
++{
++    if (!state) return;
++    [drawable addPresentedHandler:^(id<MTLDrawable> presented) {
++        [state record:presented];
++    }];
++}
++#endif

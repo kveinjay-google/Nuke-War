@@ -87,6 +87,13 @@ int main() {
   ::setenv("REFROZEN_LAN_PEERS","255.255.255.255",1);
   check(call("#20",{a,0x5300,10,0,0x5900,16})==UINT32_MAX&&call("#111")==10022,"manual peers reject broadcast");
   ::unsetenv("REFROZEN_LAN_PEERS");
+  check(SetDiscoveredLanPeers("127.0.0.1"),"discovered peer accepted");
+  check(!SetDiscoveredLanPeers("255.255.255.255"),"discovered broadcast rejected preserving peers");
+  check(call("#20",{a,0x5300,10,0,0x5900,16})==10,"automatic discovery send");
+  Wr32(0x5400,1);Wr32(0x5404,b);
+  check(call("#18",{0,0x5400,0,0,0x5500})==1&&call("#17",{b,0x6000,64,0,0,0})==10&&std::memcmp(GPtr(0x5300),GPtr(0x6000),10)==0,"automatic discovery delivers original payload");
+  check(SetDiscoveredLanPeers(""),"removed discovery clears targets");
+  check(DiscoveredLanPeers().empty(),"no stale peer after stop");
   check(call("#3",{a})==0&&call("#3",{a})==UINT32_MAX&&call("#111")==10038,"socket closed once");
   const uint32_t server=call("#23",{2,1,6}),client=call("#23",{2,1,6});
   address(0x5000);check(call("#2",{server,0x5000,16})==0&&call("#13",{server,2})==0,"TCP bind listen");

@@ -57,12 +57,22 @@ static void seed(unsigned count=1){
  {0x1000+0x3c8,1},{0x1000+0x3fc,2},{0x2028,0},{0x2058,0x3000},{0x3034,0x4000},{0x4010,count},{0x400c,0x5000},
  {0x5008,0x10000},{0x5004,count>1?0x5100u:0x80000000u},{0x5108,0x11000},{0x5104,0x80000000},
  {0x10000,0x6F931934},{0x1000c,1},{0x10010,3},{0x11000,0x6F931934},{0x1100c,2},{0x11010,4}};
+ // Reference vectors from original 03FA30: primary live tag, generation at +18.
+ mem[0x6FAB7788]=0x6000;mem[0x601c]=2;mem[0x600c]=0x7000;
+ for(unsigned i=0;i<2;++i){auto u=0x10000+i*0x1000;
+ mem[u+0x16c]=i;mem[u+0x170]=20+i;mem[0x7000+i*8]=0xfffffffe;
+ mem[0x7004+i*8]=0x9000+i*0x100;mem[0x9018+i*0x100]=20+i;}
  for(uint32_t a=0x7fc0;a<0x8000;a+=4)mem[a]=a^0xdeadbeef;
  ResetCameraFollow();cameraFollowAvailable.store(true);thread.tid=7;calls=cameras=0;fail=nested=cancel=false;cameraX=cameraY=0;cameraFollowMode.store(FollowMode::Absolute);cameraFollowHalfLifeMs.store(120);
 }
 int main(){
  recomp::Ctx c{};c.esp=0x8000;c.eax=11;c.ecx=12;c.edx=13;
  const auto saved=c;
+ seed();cameraFollowEnabled.store(true);mem[0x9018]=99;PumpCameraFollowAt(c,100);
+ check(calls==0&&!cameraFollowFaulted.load(),"stale coordinate reference waits without guest call");
+ mem[0x9018]=20;PumpCameraFollowAt(c,120);check(cameras==1,"replacement coordinate reacquires automatically");
+ seed();cameraFollowEnabled.store(true);mem[0x7000]=0;PumpCameraFollowAt(c,100);
+ check(calls==0,"freed coordinate reference waits without guest call");
  seed();PumpCameraFollowAt(c,100);check(calls==0,"follow defaults off");
  cameraFollowEnabled.store(true);auto scratch=mem;PumpCameraFollowAt(c,100);
  check(cameras==1&&lastX==100&&lastY==-200,"single unit centered");

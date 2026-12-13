@@ -1,0 +1,36 @@
+--- a/src/runtime/gfx/gpu_device.cpp
++++ b/src/runtime/gfx/gpu_device.cpp
+@@ -1791,6 +1791,10 @@
+       std::fill(std::begin(pushed), std::end(pushed), ~0u);
+       bool have_constant = false;
+       SDL_FColor constant{};
++      // SDL's dynamic state survives pipeline switches, but not render passes.
++      // Metal encodes these setters directly, even for unchanged values. Keep
++      // the previous draw only for this pass (no padding/bytewise comparisons).
++      const Cmd* previous = nullptr;
+       for (const Cmd& c : cmds_) {
+         if (c.shader >= 0) {
+           const ShaderCmd& sc = shader_cmds_[size_t(c.shader)];
+@@ -1835,9 +1839,19 @@
+           for (int i = 0; i < 8; i++) tb[i] = {c.tex[i] ? c.tex[i] : dummy_, c.smp[i]};
+           SDL_BindGPUFragmentSamplers(rp, 0, tb, 8);
+         }
+-        SDL_SetGPUViewport(rp, &c.viewport);
+-        SDL_SetGPUScissor(rp, &c.scissor);
+-        SDL_SetGPUStencilReference(rp, c.stencil_ref);
++        if (!previous || c.viewport.x != previous->viewport.x ||
++            c.viewport.y != previous->viewport.y || c.viewport.w != previous->viewport.w ||
++            c.viewport.h != previous->viewport.h ||
++            c.viewport.min_depth != previous->viewport.min_depth ||
++            c.viewport.max_depth != previous->viewport.max_depth)
++          SDL_SetGPUViewport(rp, &c.viewport);
++        if (!previous || c.scissor.x != previous->scissor.x ||
++            c.scissor.y != previous->scissor.y || c.scissor.w != previous->scissor.w ||
++            c.scissor.h != previous->scissor.h)
++          SDL_SetGPUScissor(rp, &c.scissor);
++        if (!previous || c.stencil_ref != previous->stencil_ref)
++          SDL_SetGPUStencilReference(rp, c.stencil_ref);
++        previous = &c;
+         if (c.indexed)
+           SDL_DrawGPUIndexedPrimitives(rp, c.count, 1, c.first, c.base, 0);
+         else

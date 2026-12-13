@@ -1,0 +1,265 @@
+--- a/src/runtime/gfx/shaders/ff.vert
++++ b/src/runtime/gfx/shaders/ff.vert
+@@ -1,4 +1,9 @@
+ #version 450
++#ifdef FF_SCREEN
++#define FF_STAGES 1
++#else
++#define FF_STAGES 8
++#endif
+ // The SDL_GPU backend's fixed-function vertex stage: one "uber-shader"
+ // whose behaviour comes from uniforms (the D3D state), so no shader is
+ // ever compiled per state combination.
+@@ -63,14 +68,16 @@
+ out gl_PerVertex {
+   vec4 gl_Position;
+   float gl_PointSize;
++#ifndef FF_SCREEN
+   float gl_ClipDistance[8];
++#endif
+ };
+ 
+ layout(location = 0) out vec4 o_diff;
+ layout(location = 1) out vec4 o_spec;
+ layout(location = 2) flat out vec4 o_diff_flat;
+ layout(location = 3) flat out vec4 o_spec_flat;
+-layout(location = 4) out vec4 o_t[8];
++layout(location = 4) out vec4 o_t[FF_STAGES];
+ layout(location = 12) out float o_fog;  // vertex fog factor, or the depth table fog uses
+ 
+ float Rf(int byte_offset) { return uintBitsToFloat(vb[byte_offset >> 2]); }
+@@ -95,6 +102,11 @@
+   return 1.0;
+ }
+ 
++#ifdef FF_SCREEN
++#define FF_POSITION 1
++#else
++#define FF_POSITION u.mode.x
++#endif
+ void main() {
+   int base = u.layout2.w + gl_VertexIndex * u.layout0.x;
+   int po = base + u.layout0.y;
+@@ -110,7 +122,7 @@
+   vec4 view_pos = vec4(0.0, 0.0, 0.0, 1.0);
+   vec3 view_n = vec3(0.0);
+   float table_depth;
+-  if (u.mode.x == 1) {
++  if (FF_POSITION == 1) {
+     // Pre-transformed: screen pixels of the render target, z already in
+     // 0..1. D3D9 puts pixel centres on integers, SDL_GPU on halves.
+     float x = Rf(po), y = Rf(po + 4), z = Rf(po + 8), rhw = Rf(po + 12);
+@@ -120,7 +132,7 @@
+     gl_Position = vec4(nx * w, ny * w, z * w, w);
+     table_depth = u.target.z != 0.0 ? w : z;
+   } else {
+-    vec4 p = vec4(Rf(po), Rf(po + 4), Rf(po + 8), u.mode.x == 2 ? Rf(po + 12) : 1.0);
++    vec4 p = vec4(Rf(po), Rf(po + 4), Rf(po + 8), FF_POSITION == 2 ? Rf(po + 12) : 1.0);
+     // Vertex blending: weights follow the position; the last matrix gets
+     // what the others leave.
+     int nb = u.mode4.y;
+@@ -150,7 +162,7 @@
+ 
+   // ---- lighting
+   vec4 diff = vdiff, spec = vspec;
+-  if (u.mode.y != 0 && u.mode.x != 1) {
++  if (u.mode.y != 0 && FF_POSITION != 1) {
+     bool cv = u.mode2.x != 0;
+     vec4 md = cv ? Source(u.mode2.y, u.mat_diffuse, has_diffuse, vdiff, has_specular, vspec) : u.mat_diffuse;
+     vec4 ms = cv ? Source(u.mode2.z, u.mat_specular, has_diffuse, vdiff, has_specular, vspec) : u.mat_specular;
+@@ -203,7 +215,7 @@
+   // ---- fog
+   if (u.mode5.x != 0 && u.mode3.z != 0) {
+     o_fog = table_depth;  // table (pixel) fog: the fragment shader applies the table
+-  } else if (u.mode5.x != 0 && u.mode3.y != 0 && u.mode.x != 1) {
++  } else if (u.mode5.x != 0 && u.mode3.y != 0 && FF_POSITION != 1) {
+     float d = u.mode3.w != 0 ? length(view_pos.xyz / view_pos.w) : view_pos.z / view_pos.w;
+     o_fog = clamp(FogFactor(u.mode3.y, d, u.fog), 0.0, 1.0);
+   } else {
+@@ -211,7 +223,7 @@
+   }
+ 
+   // ---- texture coordinates per stage
+-  for (int s = 0; s < 8; s++) {
++  for (int s = 0; s < FF_STAGES; s++) {
+     int idx = u.tci[s >> 2][s & 3];
+     int gen = idx >> 16;
+     int set = idx & 7;
+@@ -245,8 +257,10 @@
+     o_t[s] = t;
+   }
+ 
++#ifndef FF_SCREEN
+   for (int i = 0; i < 8; i++)
+-    gl_ClipDistance[i] = (u.mode.x != 1 && (u.mode4.z & (1 << i)) != 0)
++    gl_ClipDistance[i] = (FF_POSITION != 1 && (u.mode4.z & (1 << i)) != 0)
+                              ? dot(u.clip[i], view_pos) : 1.0;
++#endif
+   gl_PointSize = u.layout2.y >= 0 ? Rf(base + u.layout2.y) : u.point.x;
+ }
+--- a/src/runtime/gfx/shaders/ff.frag
++++ b/src/runtime/gfx/shaders/ff.frag
+@@ -1,4 +1,9 @@
+ #version 450
++#ifdef FF_SCREEN
++#define FF_STAGES 1
++#else
++#define FF_STAGES 8
++#endif
+ // The SDL_GPU backend's fixed-function fragment stage: D3D's texture-stage
+ // cascade, alpha test and fog, driven by uniforms (see ff.vert).
+ //
+@@ -30,7 +35,7 @@
+ layout(location = 1) in vec4 i_spec;
+ layout(location = 2) flat in vec4 i_diff_flat;
+ layout(location = 3) flat in vec4 i_spec_flat;
+-layout(location = 4) in vec4 i_t[8];
++layout(location = 4) in vec4 i_t[FF_STAGES];
+ layout(location = 12) in float i_fog;
+ 
+ layout(location = 0) out vec4 o_color;
+@@ -105,7 +110,7 @@
+   vec4 diff = u.mode2.x != 0 ? i_diff_flat : i_diff;
+   vec4 spec = u.mode2.x != 0 ? i_spec_flat : i_spec;
+   vec4 cur = diff, temp = vec4(0.0);
+-  for (int s = 0; s < 8; s++) {
++  for (int s = 0; s < FF_STAGES; s++) {
+     int cop = u.color[s].x;
+     if (cop == 1) break;  // DISABLE ends the cascade
+     vec4 tc = i_t[s];
+@@ -113,6 +118,9 @@
+     vec2 uv = proj >= 0 ? tc.xy / tc[proj] : tc.xy;
+     vec4 tex = vec4(0.0, 0.0, 0.0, 1.0);
+     if (u.stage[s].y != 0) {
++#ifdef FF_SCREEN
++      tex = texture(tx0, uv);
++#else
+       switch (s) {
+         case 0: tex = texture(tx0, uv); break;
+         case 1: tex = texture(tx1, uv); break;
+@@ -123,6 +131,7 @@
+         case 6: tex = texture(tx6, uv); break;
+         default: tex = texture(tx7, uv); break;
+       }
++#endif
+     }
+     ivec4 c = u.color[s], a = u.alpha[s];
+     vec4 c1 = Arg(c.y, diff, cur, tex, u.tfactor, spec, temp);
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -303,6 +303,15 @@
+       COMMAND "${RECOMP_GLSLANG}" -V --target-env vulkan1.0 --quiet
+               --vn ${_shader_name_${_stage}} -o "${_out}" "${_src}"
+       DEPENDS "${_src}" VERBATIM)
++  endif()
++  if(ANDROID)
++    set(_screen "${_shader_dir}/ff_screen_${_stage}.h")
++    add_custom_command(OUTPUT "${_screen}"
++      COMMAND "${CMAKE_COMMAND}" -E make_directory "${_shader_dir}"
++      COMMAND "${RECOMP_GLSLANG}" -V --target-env vulkan1.0 --quiet -Os -DFF_SCREEN
++              --vn ${_shader_name_${_stage}}Screen -o "${_screen}" "${_src}"
++      DEPENDS "${_src}" VERBATIM)
++    target_sources(recomp_gfx PRIVATE "${_screen}")
+   endif()
+   target_sources(recomp_gfx PRIVATE "${_out}")
+ endforeach()
+--- a/src/runtime/gfx/gpu_device.cpp
++++ b/src/runtime/gfx/gpu_device.cpp
+@@ -43,6 +43,10 @@
+ // SPIR-V words elsewhere.
+ #include "ff_frag.h"
+ #include "ff_vert.h"
++#ifdef __ANDROID__
++#include "ff_screen_vert.h"
++#include "ff_screen_frag.h"
++#endif
+ 
+ namespace recomp::gfx {
+ 
+@@ -373,6 +377,19 @@
+     fs_ = SDL_CreateGPUShader(dev_, &fs);
+     if (!vs_ || !fs_) FatalF("gfx: compiling the fixed-function shaders: %s", SDL_GetError());
+ 
++#ifdef __ANDROID__
++    const char* gpu = SDL_GetStringProperty(SDL_GetGPUDeviceProperties(dev_), SDL_PROP_GPU_DEVICE_NAME_STRING, "");
++    if (std::strstr(gpu, "Maleoon")) {
++      vs.code = reinterpret_cast<const Uint8*>(kFfVertScreen);
++      vs.code_size = sizeof kFfVertScreen;
++      fs.code = reinterpret_cast<const Uint8*>(kFfFragScreen);
++      fs.code_size = sizeof kFfFragScreen;
++      fs.num_samplers = 1;
++      screen_vs_ = SDL_CreateGPUShader(dev_, &vs);
++      screen_fs_ = SDL_CreateGPUShader(dev_, &fs);
++      std::fprintf(stderr, "gfx: Maleoon screen shader pair available=%d\n", screen_vs_ && screen_fs_);
++    }
++#endif
+     for (auto [d3d, sdl] : {std::pair{Format::DXT1, SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM},
+                             {Format::DXT3, SDL_GPU_TEXTUREFORMAT_BC2_RGBA_UNORM},
+                             {Format::DXT5, SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM}})
+@@ -432,6 +449,9 @@
+     for (SDL_GPUTransferBuffer* b : {upload_tb_, download_tb_})
+       if (b) SDL_ReleaseGPUTransferBuffer(dev_, b);
+     if (vs_) SDL_ReleaseGPUShader(dev_, vs_);
++    if (screen_vs_) SDL_ReleaseGPUShader(dev_, screen_vs_);
++    if (screen_fs_) SDL_ReleaseGPUShader(dev_, screen_fs_);
++    for (auto& [k, p] : screen_pipelines_) SDL_ReleaseGPUGraphicsPipeline(dev_, p);
+     if (fs_) SDL_ReleaseGPUShader(dev_, fs_);
+     SDL_ReleaseWindowFromGPUDevice(dev_, window_);
+     SDL_DestroyGPUDevice(dev_);
+@@ -1827,7 +1847,9 @@
+             have_constant = true;
+           }
+         } else {
+-          SDL_GPUGraphicsPipeline* p = Pipeline(c.key);
++          const bool screen = screen_vs_ && screen_fs_ && vs_list_[c.vs].mode[0] == 1 &&
++                              fs_list_[c.fs].color[1][0] == 1;
++          SDL_GPUGraphicsPipeline* p = Pipeline(c.key, screen);
+           if (p != bound) {
+             SDL_BindGPUGraphicsPipeline(rp, p);
+             bound = p;
+@@ -1843,7 +1865,7 @@
+           }
+           SDL_GPUTextureSamplerBinding tb[8];
+           for (int i = 0; i < 8; i++) tb[i] = {c.tex[i] ? c.tex[i] : dummy_, c.smp[i]};
+-          SDL_BindGPUFragmentSamplers(rp, 0, tb, 8);
++          SDL_BindGPUFragmentSamplers(rp, 0, tb, screen ? 1 : 8);
+         }
+         if (!previous || c.viewport.x != previous->viewport.x ||
+             c.viewport.y != previous->viewport.y || c.viewport.w != previous->viewport.w ||
+@@ -2226,11 +2248,13 @@
+     return k;
+   }
+ 
+-  SDL_GPUGraphicsPipeline* Pipeline(const PipelineKey& k) {
+-    auto it = pipelines_.find(k);
+-    if (it != pipelines_.end()) return it->second;
+-    SDL_GPUGraphicsPipeline* p = CreatePipeline(k, vs_, fs_, nullptr);
+-    pipelines_[k] = p;
++  SDL_GPUGraphicsPipeline* Pipeline(const PipelineKey& k, bool screen) {
++    auto& cache = screen ? screen_pipelines_ : pipelines_;
++    auto it = cache.find(k);
++    if (it != cache.end()) return it->second;
++    if (screen_vs_) std::fprintf(stderr, "gfx: Maleoon create fixed pipeline screen=%d\n", screen);
++    SDL_GPUGraphicsPipeline* p = CreatePipeline(k, screen ? screen_vs_ : vs_, screen ? screen_fs_ : fs_, nullptr);
++    cache[k] = p;
+     return p;
+   }
+ 
+@@ -2596,6 +2620,8 @@
+   SDL_GPUDevice* dev_ = nullptr;
+   SDL_GPUShader* vs_ = nullptr;
+   SDL_GPUShader* fs_ = nullptr;
++  SDL_GPUShader* screen_vs_ = nullptr;
++  SDL_GPUShader* screen_fs_ = nullptr;
+   SDL_GPUTextureFormat depth24_ = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+   SDL_GPUTextureFormat depth24s8_ = SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT;
+   SDL_GPUTexture* backbuffer_ = nullptr;  // the game's back buffer
+@@ -2653,7 +2679,7 @@
+   std::map<uint32_t, Read> reads_;  // StartReadBack tickets
+   uint32_t next_read_ = 1;
+   uint32_t upload_tb_cap_ = 0, download_tb_cap_ = 0;
+-  std::unordered_map<PipelineKey, SDL_GPUGraphicsPipeline*, BytesHash<PipelineKey>> pipelines_;
++  std::unordered_map<PipelineKey, SDL_GPUGraphicsPipeline*, BytesHash<PipelineKey>> pipelines_, screen_pipelines_;
+   std::unordered_map<ShaderKey, SDL_GPUGraphicsPipeline*, BytesHash<ShaderKey>> shader_pipelines_;
+   std::map<ShaderId, Shader> shaders_;
+   std::vector<ShaderCmd> shader_cmds_;

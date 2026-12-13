@@ -63,8 +63,9 @@ def validate(steps):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('sequence', type=Path)
+    parser.add_argument('--device-udid', '--device', dest='device', required=True, help='Explicit authorized target UDID')
+    parser.add_argument('--xctestrun', type=Path, help='Explicit build-for-testing configuration')
     parser.add_argument('--result', required=True, type=Path)
-    parser.add_argument('--device-udid', required=True, help='Explicit authorized target UDID')
     args = parser.parse_args()
     steps = json.loads(args.sequence.read_text())
     validate(steps)
@@ -72,7 +73,7 @@ def main():
     if result.exists():
         parser.error('Result already exists; preserve the prior evidence')
     products = ROOT / 'build/ios-game-acceptance/DerivedData/Build/Products'
-    source = products / 'ReFrozenGameAcceptance_iphoneos26.5-arm64.xctestrun'
+    source = args.xctestrun.resolve() if args.xctestrun else products / 'ReFrozenGameAcceptance_iphoneos26.5-arm64.xctestrun'
     config = plistlib.loads(source.read_bytes())
     config['ReFrozenGameAcceptance'].setdefault('EnvironmentVariables', {})[
         'RF_GAME_TOUCH_STEPS'] = json.dumps(steps)
@@ -85,7 +86,7 @@ def main():
     command = [sys.executable, '-I', str(ROOT / 'scripts/ios/run_bounded.py'),
                '--seconds', '360', '--threads', '128', 'xcodebuild',
                'test-without-building', '-xctestrun', str(run),
-               '-destination', f'platform=iOS,id={args.device_udid},arch=arm64',
+               '-destination', f'platform=iOS,id={args.device},arch=arm64',
                '-destination-timeout', '30', '-parallel-testing-enabled', 'NO',
                '-maximum-concurrent-test-device-destinations', '1',
                '-maximum-parallel-testing-workers', '1',

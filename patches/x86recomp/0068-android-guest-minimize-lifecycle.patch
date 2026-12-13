@@ -1,0 +1,18 @@
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -1864,7 +1864,14 @@
+       // Behind an exclusive-mode "screen" the game's minimize on
+       // deactivation is not carried out: the window simply stays put
+       // while the game idles, and focusing it again resumes the game.
+-      if (minimize && !exclusive) SDL_MinimizeWindow(sdl);
++      // Android's SDL minimize launches HOME. Guest deactivation (including
++      // temporary system overlays) must retain the Activity for focus return.
++#if defined(SDL_PLATFORM_ANDROID)
++      constexpr bool allow_host_minimize = false;
++#else
++      constexpr bool allow_host_minimize = true;
++#endif
++      if (minimize && !exclusive && allow_host_minimize) SDL_MinimizeWindow(sdl);
+       if (restore && !exclusive) SDL_RestoreWindow(sdl);
+     }
+   }

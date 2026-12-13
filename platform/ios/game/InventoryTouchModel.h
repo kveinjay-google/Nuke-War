@@ -2,15 +2,15 @@
 #include "CommandPopupModel.h"
 namespace refrozen::ios::popup {
 // Own an inventory-origin sequence until every finger lifts. No game event is
-// sent while deciding: early drags can never accidentally consume an item.
+// sent while deciding: a drag can never accidentally consume an item.
 class InventoryGesture {
  Point origin;uint64_t began=0;bool valid=false,held=false,moved=false,inspected=false;
 public:
- enum Result {None,Arm,Drop};
+ enum Result {None,Use,Drop};
  void begin(Point p,uint64_t now){origin=p;began=now;valid=std::isfinite(p.x)&&std::isfinite(p.y);held=moved=inspected=false;}
  void cancel(){valid=false;}
  // Called by the owning recognizer's 550ms timer, after identity validation.
- // Inspection consumes a stationary release but preserves hold-drag.
+ // Inspection consumes a stationary release but preserves direct dragging.
  bool inspect(){if(!valid||moved||inspected)return false;held=inspected=true;return true;}
  void move(Point p,uint64_t now){
   if(!valid)return;
@@ -19,15 +19,15 @@ public:
   if(std::hypot(p.x-origin.x,p.y-origin.y)>8){
    // A finger held stationary may first report movement after the timer.
    if(!moved&&now-began>=550)held=true;
-   moved=true;if(!held)cancel();
+   moved=true;
   }
  }
  Result end(Point p,uint64_t now){
   const bool accept=valid&&now>=began&&std::isfinite(p.x)&&std::isfinite(p.y);
   valid=false;
   if(!accept)return None;
-  if(std::hypot(p.x-origin.x,p.y-origin.y)<=8&&!moved&&!held&&now-began<550)return Arm;
-  return held&&moved?Drop:None;
+  if(std::hypot(p.x-origin.x,p.y-origin.y)<=8&&!moved&&!held&&now-began<550)return Use;
+  return moved&&std::hypot(p.x-origin.x,p.y-origin.y)>8?Drop:None;
  }
 };
 struct InventoryCell {
@@ -46,8 +46,11 @@ inline bool contains(Rect r,Point p){return std::isfinite(p.x)&&std::isfinite(p.
 // Buttons use CLayoutFrame+44..50/+54. The world frame is UI+3bc,
 // bottom/left/top/right at +12c..138 (original 6072e0); UI+3fc is
 // CChatEditBar, whose offsets must never be interpreted as world geometry.
-template<class Read> InventoryState readInventory(Read read,uint32_t expectedMode=0){
- InventoryState s;auto state=readState(read,expectedMode);
+// Only for a checked state captured on the same guest owner, with no guest
+// call or GPU readback boundary in between. Interactive dispatch below still
+// obtains a fresh complete state instead of trusting a UIKit snapshot.
+template<class Read> InventoryState readInventoryCells(Read read,const State& state){
+ InventoryState s;
  if(!state.valid||state.selection.count!=1)return s;
  auto field=[&](uint32_t p,uint32_t o,uint32_t& v){return p&&p<=UINT32_MAX-o-3&&read(p+o,v);};
  auto rect=[&](uint32_t p,Rect& out,bool world=false){
@@ -68,6 +71,9 @@ template<class Read> InventoryState readInventory(Read read,uint32_t expectedMod
      !field(s.ability,0x70+i*12,cell.reference[0])||!field(s.ability,0x74+i*12,cell.reference[1]))return {};
  }
  s.valid=true;return s;
+}
+template<class Read> InventoryState readInventory(Read read,uint32_t expectedMode=0){
+ return readInventoryCells(read,readState(read,expectedMode));
 }
 // Original CTargetMode constructor 2f8280 writes vtable 935dec;
 // CGameUI constructs this controller at +210. Only this exact controller

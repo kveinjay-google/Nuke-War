@@ -1,0 +1,173 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -311,6 +311,21 @@
+       COMMAND "${RECOMP_GLSLANG}" -V --target-env vulkan1.0 --quiet -Os -DFF_SCREEN
+               --vn ${_shader_name_${_stage}}Screen -o "${_screen}" "${_src}"
+       DEPENDS "${_src}" VERBATIM)
++    if(_stage STREQUAL "vert")
++      foreach(_variant IN ITEMS Single Multi)
++        set(_defines -DFF_NO_CLIP)
++        if(_variant STREQUAL "Single")
++          list(APPEND _defines -DFF_SINGLE)
++        endif()
++        set(_variant_out "${_shader_dir}/ff_${_variant}_vert.h")
++        add_custom_command(OUTPUT "${_variant_out}"
++          COMMAND "${CMAKE_COMMAND}" -E make_directory "${_shader_dir}"
++          COMMAND "${RECOMP_GLSLANG}" -V --target-env vulkan1.0 --quiet -Os ${_defines}
++                  --vn kFfVert${_variant} -o "${_variant_out}" "${_src}"
++          DEPENDS "${_src}" VERBATIM)
++        target_sources(recomp_gfx PRIVATE "${_variant_out}")
++      endforeach()
++    endif()
+     target_sources(recomp_gfx PRIVATE "${_screen}")
+   endif()
+   target_sources(recomp_gfx PRIVATE "${_out}")
+--- a/src/runtime/gfx/shaders/ff.vert
++++ b/src/runtime/gfx/shaders/ff.vert
+@@ -1,5 +1,5 @@
+ #version 450
+-#ifdef FF_SCREEN
++#if defined(FF_SCREEN) || defined(FF_SINGLE)
+ #define FF_STAGES 1
+ #else
+ #define FF_STAGES 8
+@@ -68,7 +68,7 @@
+ out gl_PerVertex {
+   vec4 gl_Position;
+   float gl_PointSize;
+-#ifndef FF_SCREEN
++#if !defined(FF_SCREEN) && !defined(FF_NO_CLIP)
+   float gl_ClipDistance[8];
+ #endif
+ };
+@@ -257,7 +257,7 @@
+     o_t[s] = t;
+   }
+ 
+-#ifndef FF_SCREEN
++#if !defined(FF_SCREEN) && !defined(FF_NO_CLIP)
+   for (int i = 0; i < 8; i++)
+     gl_ClipDistance[i] = (FF_POSITION != 1 && (u.mode4.z & (1 << i)) != 0)
+                              ? dot(u.clip[i], view_pos) : 1.0;
+--- a/src/runtime/gfx/gpu_device.cpp
++++ b/src/runtime/gfx/gpu_device.cpp
+@@ -45,6 +45,8 @@
+ #include "ff_vert.h"
+ #ifdef __ANDROID__
+ #include "ff_screen_vert.h"
++#include "ff_Single_vert.h"
++#include "ff_Multi_vert.h"
+ #include "ff_screen_frag.h"
+ #endif
+ 
+@@ -387,6 +389,12 @@
+       fs.num_samplers = 1;
+       screen_vs_ = SDL_CreateGPUShader(dev_, &vs);
+       screen_fs_ = SDL_CreateGPUShader(dev_, &fs);
++      vs.code = reinterpret_cast<const Uint8*>(kFfVertSingle);
++      vs.code_size = sizeof kFfVertSingle;
++      single_vs_ = SDL_CreateGPUShader(dev_, &vs);
++      vs.code = reinterpret_cast<const Uint8*>(kFfVertMulti);
++      vs.code_size = sizeof kFfVertMulti;
++      multi_vs_ = SDL_CreateGPUShader(dev_, &vs);
+       std::fprintf(stderr, "gfx: Maleoon screen shader pair available=%d\n", screen_vs_ && screen_fs_);
+     }
+ #endif
+@@ -450,6 +458,10 @@
+       if (b) SDL_ReleaseGPUTransferBuffer(dev_, b);
+     if (vs_) SDL_ReleaseGPUShader(dev_, vs_);
+     if (screen_vs_) SDL_ReleaseGPUShader(dev_, screen_vs_);
++    if (single_vs_) SDL_ReleaseGPUShader(dev_, single_vs_);
++    if (multi_vs_) SDL_ReleaseGPUShader(dev_, multi_vs_);
++    for (auto& [k, p] : single_pipelines_) SDL_ReleaseGPUGraphicsPipeline(dev_, p);
++    for (auto& [k, p] : multi_pipelines_) SDL_ReleaseGPUGraphicsPipeline(dev_, p);
+     if (screen_fs_) SDL_ReleaseGPUShader(dev_, screen_fs_);
+     for (auto& [k, p] : screen_pipelines_) SDL_ReleaseGPUGraphicsPipeline(dev_, p);
+     if (fs_) SDL_ReleaseGPUShader(dev_, fs_);
+@@ -1847,9 +1859,18 @@
+             have_constant = true;
+           }
+         } else {
+-          const bool screen = screen_vs_ && screen_fs_ && vs_list_[c.vs].mode[0] == 1 &&
+-                              fs_list_[c.fs].color[1][0] == 1;
+-          SDL_GPUGraphicsPipeline* p = Pipeline(c.key, screen);
++          const auto& vu = vs_list_[c.vs];
++          const auto& fu = fs_list_[c.fs];
++          FixedVariant variant = FixedVariant::Full;
++          if (screen_vs_ && screen_fs_ && vu.mode[0] == 1 && fu.color[1][0] == 1)
++            variant = FixedVariant::Screen;
++          else if (vu.mode4[2] == 0 || vu.mode[0] == 1) {
++            if (single_vs_ && screen_fs_ && fu.color[1][0] == 1)
++              variant = FixedVariant::Single;
++            else if (multi_vs_)
++              variant = FixedVariant::Multi;
++          }
++          SDL_GPUGraphicsPipeline* p = Pipeline(c.key, variant, vu, fu);
+           if (p != bound) {
+             SDL_BindGPUGraphicsPipeline(rp, p);
+             bound = p;
+@@ -1865,7 +1886,7 @@
+           }
+           SDL_GPUTextureSamplerBinding tb[8];
+           for (int i = 0; i < 8; i++) tb[i] = {c.tex[i] ? c.tex[i] : dummy_, c.smp[i]};
+-          SDL_BindGPUFragmentSamplers(rp, 0, tb, screen ? 1 : 8);
++          SDL_BindGPUFragmentSamplers(rp, 0, tb, (variant == FixedVariant::Screen || variant == FixedVariant::Single) ? 1 : 8);
+         }
+         if (!previous || c.viewport.x != previous->viewport.x ||
+             c.viewport.y != previous->viewport.y || c.viewport.w != previous->viewport.w ||
+@@ -2248,12 +2269,33 @@
+     return k;
+   }
+ 
+-  SDL_GPUGraphicsPipeline* Pipeline(const PipelineKey& k, bool screen) {
+-    auto& cache = screen ? screen_pipelines_ : pipelines_;
++  enum class FixedVariant { Full, Screen, Single, Multi };
++
++  SDL_GPUGraphicsPipeline* Pipeline(const PipelineKey& k, FixedVariant variant,
++                                    const VsUniforms& vu, const FsUniforms& fu) {
++    auto* cache_ptr = &pipelines_;
++    auto* vertex = vs_;
++    auto* fragment = fs_;
++    const char* name = "full";
++    switch (variant) {
++      case FixedVariant::Screen:
++        cache_ptr = &screen_pipelines_; vertex = screen_vs_; fragment = screen_fs_; name = "screen"; break;
++      case FixedVariant::Single:
++        cache_ptr = &single_pipelines_; vertex = single_vs_; fragment = screen_fs_; name = "single"; break;
++      case FixedVariant::Multi:
++        cache_ptr = &multi_pipelines_; vertex = multi_vs_; name = "multi"; break;
++      case FixedVariant::Full: break;
++    }
++    auto& cache = *cache_ptr;
+     auto it = cache.find(k);
+     if (it != cache.end()) return it->second;
+-    if (screen_vs_) std::fprintf(stderr, "gfx: Maleoon create fixed pipeline screen=%d\n", screen);
+-    SDL_GPUGraphicsPipeline* p = CreatePipeline(k, screen ? screen_vs_ : vs_, screen ? screen_fs_ : fs_, nullptr);
++    if (screen_vs_ || multi_vs_) {
++      int stages = 0;
++      while (stages < 8 && fu.color[stages][0] != 1) ++stages;
++      std::fprintf(stderr, "gfx: Maleoon fixed variant=%s position=%d stages=%d clip=%x\n",
++                   name, vu.mode[0], stages, static_cast<unsigned>(vu.mode4[2]));
++    }
++    SDL_GPUGraphicsPipeline* p = CreatePipeline(k, vertex, fragment, nullptr);
+     cache[k] = p;
+     return p;
+   }
+@@ -2620,6 +2662,8 @@
+   SDL_GPUDevice* dev_ = nullptr;
+   SDL_GPUShader* vs_ = nullptr;
+   SDL_GPUShader* fs_ = nullptr;
++  SDL_GPUShader* single_vs_ = nullptr;
++  SDL_GPUShader* multi_vs_ = nullptr;
+   SDL_GPUShader* screen_vs_ = nullptr;
+   SDL_GPUShader* screen_fs_ = nullptr;
+   SDL_GPUTextureFormat depth24_ = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+@@ -2679,7 +2723,7 @@
+   std::map<uint32_t, Read> reads_;  // StartReadBack tickets
+   uint32_t next_read_ = 1;
+   uint32_t upload_tb_cap_ = 0, download_tb_cap_ = 0;
+-  std::unordered_map<PipelineKey, SDL_GPUGraphicsPipeline*, BytesHash<PipelineKey>> pipelines_, screen_pipelines_;
++  std::unordered_map<PipelineKey, SDL_GPUGraphicsPipeline*, BytesHash<PipelineKey>> pipelines_, screen_pipelines_, single_pipelines_, multi_pipelines_;
+   std::unordered_map<ShaderKey, SDL_GPUGraphicsPipeline*, BytesHash<ShaderKey>> shader_pipelines_;
+   std::map<ShaderId, Shader> shaders_;
+   std::vector<ShaderCmd> shader_cmds_;

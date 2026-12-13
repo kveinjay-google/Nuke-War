@@ -74,3 +74,9 @@ paths and SHA256; `tests/test_ios_launcher_licenses.py` verifies them. No new
 third-party fonts are bundled; Apple system fonts and SF Symbols are used.
 Original proprietary game data, keys and owner-generated game code are separate
 from these open-source grants. The signed personal build is not a public release.
+
+### iOS map import in build 24
+
+StormLib 9.40 (MIT) is linked into the iOS app for map import inspection.
+See [the license](platform/ios/game/LauncherLegal/stormlib-1.txt) and
+[the pinned source archive](platform/ios/game/MapStormLib.cmake).

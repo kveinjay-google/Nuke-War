@@ -14,7 +14,11 @@
 <key>LSRequiresIPhoneOS</key><true/>
 <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
 <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
+<key>CADisableMinimumFrameDurationOnPhone</key><true/>
+<key>UIStatusBarHidden</key><true/>
+<key>UIViewControllerBasedStatusBarAppearance</key><true/>
 <key>UIRequiresFullScreen</key><true/>
+<key>NSBonjourServices</key><array><string>_nukewar126._udp</string></array>
 <key>NSLocalNetworkUsageDescription</key><string>Discover and join local Warcraft III games, host LAN matches, and transfer your own game ZIP on the same Wi-Fi.</string>
 <key>UIFileSharingEnabled</key><true/>
 <key>LSSupportsOpeningDocumentsInPlace</key><true/>

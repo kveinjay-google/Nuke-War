@@ -23,19 +23,21 @@ Players must supply their own legally obtained game copy. Original and generated
 game code, game resources, maps and keys remain local. The iOS build requires Mac
 host preparation, locally generated game code, validation, and signing.
 
-## Current verification scope
+## iOS 0.1.0 (24) · 2026-12-13
 
-The complete iPhoneOS App has compiled and linked with optimized runtime and
-local generated game code. TestFlight 0.1.0 (8) was delivered to Apple on
-2026-11-07. That binary delivery does not establish full-match acceptance.
-The iPhone 12 Pro / iOS 16.2 mouse-building-placement crash remains unresolved.
-Optimized exception coverage, cold save/load, and complete ordinary-map and
-specified DotA AI matches remain open acceptance gates. Detailed historical
-observations and evidence references are retained in [iOS status](reference/ios/STATUS.md).
+本次公开更新对应 TestFlight 构建 24。进入「镜头与手势」，可分别调整镜头拖动和外接鼠标速度。
+两个滑杆实时显示倍率，支持 0.50× 到 5.00×，步长 0.05×。原有设置会保留。
+本次还同步了图文操作帮助、设置界面、地图导入和指针显示修复。
 
-The initial public commit follows the fixed upstream baseline and consolidates
-the current local iOS changes, with device-specific configuration sanitized.
-See [source provenance](reference/ios/OPEN_SOURCE.md).
+Build 24 was distributed to internal and external TestFlight groups. This source
+snapshot includes the iOS launcher, illustrated help, map import, input controls,
+build adapters, runtime patches and selected regression tests. Camera drag and
+external mouse speed have independent sliders with live values from 0.50× to
+5.00× in 0.05× steps. Both default to 1.00×.
+
+See the [source and build guide](reference/ios/OPEN_SOURCE.md) for dependencies,
+verification scope and limitations. The historical status reports describe
+earlier builds. This repository contains no signed app or generated game modules.
 
 ---
 

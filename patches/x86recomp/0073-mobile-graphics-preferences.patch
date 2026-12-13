@@ -1,0 +1,97 @@
+--- a/src/runtime/runtime.h
++++ b/src/runtime/runtime.h
+@@ -6,6 +6,7 @@
+ #include <cstdint>
+ #include <functional>
+ #include <string>
++#include <utility>
+ #include <vector>
+
+ #include "runtime/ctx.h"
+@@ -45,6 +46,13 @@
+   // Explicit platform-owned settings applied on every launch, after loading
+   // persisted user values. Empty by default; ordinary preferences stay intact.
+   std::vector<RegistryDword> registry_overrides;
++  // One-shot native settings transaction. The caller supplies this only for
++  // a pending explicit user change, and clears that request on saved=true.
++  // Applied at first registry load; ordinary guest writes remain authoritative.
++  std::vector<RegistryDword> registry_startup_update;
++  std::function<void(bool saved)> registry_startup_update_complete;
++  // Additional virtual render sizes; physical fullscreen remains device-sized.
++  std::vector<std::pair<int,int>> extra_display_modes;
+
+   // Optional: where the game keeps its own cursor and how it scales
+   // pointer movement, for games that re-centre the pointer every frame
+--- a/src/runtime/hle/advapi32.cpp
++++ b/src/runtime/hle/advapi32.cpp
+@@ -67,9 +67,12 @@
+   }
+ }
+
+-void Save() {
++bool Save() {
+   MakeDirs(DataDir());
+-  std::ofstream f(RegFile());
++  // Never truncate the only good registry on disk-full or interrupted saves.
++  const std::string temporary=RegFile()+".tmp";
++  std::ofstream f(temporary,std::ios::binary|std::ios::trunc);
++  if(!f)return false;
+   for (const auto& [key, vals] : g_reg) {
+     f << "[" << key << "]\n";
+     for (const auto& [name, v] : vals) {
+@@ -82,10 +85,28 @@
+       f << "\n";
+     }
+   }
++  f.flush();
++  if(!f)return false;
++  f.close();
++  return !f.fail()&&std::rename(temporary.c_str(),RegFile().c_str())==0;
+ }
+
+ void ApplyPlatformOverrides() {
+   for(const auto& r:Game().registry_overrides){RegValue value{kRegDword,{}};for(int i=0;i<4;i++)value.data.push_back(uint8_t(r.value>>(i*8)));SeedKey(r.key)[Lower(r.name)]=std::move(value);}
++}
++
++void ApplyStartupUpdate() {
++  const auto& game=Game();
++  if(game.registry_startup_update.empty())return;
++  auto previous=g_reg;
++  for(const auto& r:game.registry_startup_update){
++    RegValue value{kRegDword,{}};
++    for(int i=0;i<4;i++)value.data.push_back(uint8_t(r.value>>(i*8)));
++    SeedKey(r.key)[Lower(r.name)]=std::move(value);
++  }
++  const bool saved=Save();
++  if(!saved)g_reg=std::move(previous);
++  if(game.registry_startup_update_complete)game.registry_startup_update_complete(saved);
+ }
+
+ void LoadOnce() {
+@@ -95,6 +116,7 @@
+   if (!f) {
+     Seed();
+     ApplyPlatformOverrides();
++    ApplyStartupUpdate();
+     return;
+   }
+   std::string line, key;
+@@ -116,6 +138,7 @@
+     g_reg[key][name] = v;
+   }
+   ApplyPlatformOverrides();
++  ApplyStartupUpdate();
+ }
+
+ std::string RootName(uint32_t h) {
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -1550,6 +1550,8 @@
+   // Never smaller than a 1024x768 desktop, so the classic modes stay.
+   const int mw = std::max(g_desktop_w, 1024), mh = std::max(g_desktop_h, 768);
+   std::vector<ModeSize> v{{g_desktop_w, g_desktop_h}};
++  if(g_proc)for(auto [w,h]:Game().extra_display_modes)
++    if(w>=640&&h>=480&&w<=8192&&h<=8192)v.push_back({w,h});
+   for (const ModeSize& s : kSizes)
+     if (s.w <= mw && s.h <= mh) v.push_back(s);
+   std::sort(v.begin(), v.end(),

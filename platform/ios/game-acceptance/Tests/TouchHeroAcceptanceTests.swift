@@ -14,15 +14,15 @@ final class TouchHeroAcceptanceTests: XCTestCase {
     func test21NativePlayerSequence() throws {
         continueAfterFailure = false
         let game = XCUIApplication(bundleIdentifier: "org.refrozen.local.kevin.game")
-        XCTAssertNotEqual(game.state, .notRunning, "Live match required")
-        if game.state != .runningForeground { game.activate() }
-        XCTAssertTrue(game.wait(for: .runningForeground, timeout: 15))
+        XCTAssertEqual(game.state, .runningForeground,
+                       "Open Nuke War on the device before running player input")
         let raw = try XCTUnwrap(ProcessInfo.processInfo.environment["RF_GAME_TOUCH_STEPS"])
         let data = try XCTUnwrap(raw.data(using: .utf8))
         let steps = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
         XCTAssertTrue(!steps.isEmpty && steps.count <= 128)
         var waited: Double = 0
         for step in steps {
+            XCTAssertEqual(game.state, .runningForeground, "Nuke War lost foreground")
             let kind = try XCTUnwrap(step["kind"] as? String)
             switch kind {
             case "button":
@@ -70,8 +70,10 @@ final class TouchHeroAcceptanceTests: XCTestCase {
                 wait(for: [done], timeout: seconds + 5)
             case "capture":
                 let name = try XCTUnwrap(step["name"] as? String)
-                let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                let a = XCTAttachment(screenshot: game.screenshot())
                 a.name = "player-sequence-" + name; a.lifetime = .keepAlways; add(a)
+                let tree = XCTAttachment(string: game.debugDescription)
+                tree.name = "player-tree-" + name; tree.lifetime = .keepAlways; add(tree)
             default: XCTFail("Unknown player operation: \(kind)")
             }
             XCTAssertEqual(game.state, .runningForeground)

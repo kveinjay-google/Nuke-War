@@ -11,6 +11,7 @@
 #include <poll.h>
 #include <charconv>
 #include <chrono>
+#include "LauncherUploadPage.h"
 namespace refrozen::ios {
 // One serial worker, one bounded upload. Stop closes the listener after joining;
 // poll/recv deadlines make shutdown bounded without racing descriptor reuse.
@@ -38,9 +39,18 @@ class LauncherUpload {
     std::string header;char c;while(std::chrono::steady_clock::now()<deadline&&header.size()<8192&&!stopped&&header.find("\r\n\r\n")==std::string::npos){pollfd ready{fd,POLLIN,0};int available=poll(&ready,1,200);if(!available)continue;if(available<0||recv(fd,&c,1,0)!=1)break;header+=c;}
     const std::string route="/"+token;
     if(header.starts_with("GET "+route+" HTTP/1.1\r\n")){
-     sendText(fd,"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>reFrozen</title><style>body{background:#0b1926;color:#e5d4a5;font:20px system-ui;max-width:640px;margin:8vh auto;padding:24px}button,input{font:inherit;margin:16px 0}progress{width:100%}</style><h1>reFrozen · 冰封王座</h1><p>选择完整 TFT 1.26a ZIP / Select your complete TFT 1.26a ZIP.</p><input id=f type=file accept='.zip'><br><button id=b>传输 / Upload</button><progress id=p max=100 value=0></progress><p id=s>保持设备解锁 / Keep the device unlocked</p><script>b.onclick=()=>{if(!f.files[0])return;b.disabled=true;let x=new XMLHttpRequest();x.open('POST',location.pathname);x.upload.onprogress=e=>{if(e.lengthComputable)p.value=e.loaded/e.total*100};x.onload=()=>{s.textContent=x.responseText;b.disabled=false};x.onerror=()=>{s.textContent='连接中断 / Connection interrupted';b.disabled=false};x.send(f.files[0])}</script>");close(fd);continue;
+     sendText(fd,kLauncherUploadPage);close(fd);continue;
     }
-    bool valid=header.ends_with("\r\n\r\n")&&header.starts_with("POST "+route+" HTTP/1.1\r\n");uint64_t bytes=0;bool lengthFound=false;
+    std::string destination=file;
+    bool typedRoute=false;
+    for(const auto& entry:std::array<std::pair<const char*,const char*>,5>{{
+      {"maps/w3x",".maps.w3x"},{"maps/w3m",".maps.w3m"},{"maps/zip",".maps.zip"},
+      {"campaigns/w3n",".campaigns.w3n"},{"campaigns/zip",".campaigns.zip"}}}){
+      if(header.starts_with("POST "+route+"/"+entry.first+" HTTP/1.1\r\n")){
+        typedRoute=true;destination+=entry.second;break;
+      }
+    }
+    bool valid=header.ends_with("\r\n\r\n")&&(header.starts_with("POST "+route+" HTTP/1.1\r\n")||typedRoute);uint64_t bytes=0;bool lengthFound=false;
     size_t pos=header.find("\r\n")+2;
     while(valid&&pos<header.size()-2){auto next=header.find("\r\n",pos);auto line=header.substr(pos,next-pos);pos=next+2;for(char& x:line)if(x>='A'&&x<='Z')x+=32;
      if(line.starts_with("transfer-encoding:")||line.starts_with("expect:"))valid=false;
@@ -48,12 +58,12 @@ class LauncherUpload {
     }
     if(!valid||!lengthFound||!bytes||bytes>maxBytes){sendText(fd,"Invalid request or upload size / 请求或大小无效","400 Bad Request");close(fd);continue;}
     // This destination is an App-generated UUID, never a request pathname.
-    std::ofstream out(file,std::ios::binary);bool ok=bool(out);uint64_t left=bytes;std::array<char,65536> buffer{};
+    std::ofstream out(destination,std::ios::binary);bool ok=bool(out);uint64_t left=bytes;std::array<char,65536> buffer{};
     auto uploadDeadline=std::chrono::steady_clock::now()+std::chrono::minutes(30);
     auto activity=std::chrono::steady_clock::now();
     while(ok&&left&&!stopped&&std::chrono::steady_clock::now()<uploadDeadline){pollfd ready{fd,POLLIN,0};int available=poll(&ready,1,200);if(!available){if(std::chrono::steady_clock::now()-activity>std::chrono::seconds(30))ok=false;continue;}if(available<0){ok=false;break;}auto got=recv(fd,buffer.data(),std::min<uint64_t>(left,buffer.size()),0);if(got<=0){ok=false;break;}out.write(buffer.data(),got);ok=bool(out);left-=got;activity=std::chrono::steady_clock::now();}
     out.close();ok=ok&&bool(out)&&!left&&!stopped;sendText(fd,ok?"Received. Validate on device / 已接收，请查看设备校验结果":"Upload interrupted / 传输中断",ok?"200 OK":"400 Bad Request");close(fd);
-    if(!stopped)completion(ok,file);if(ok){stopped=true;break;}
+    if(!stopped)completion(ok,destination);if(ok){stopped=true;break;}
    }
   });}catch(const std::system_error&){stop();return false;}return true;
  }

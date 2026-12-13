@@ -51,7 +51,7 @@ def run(*args):
 
 
 def validate_payload(app):
-    allowed = {'ReFrozenIOS', 'Info.plist', 'compiled-inputs.json', 'frozen-citadel.png',
+    allowed = {'ReFrozenIOS', 'Info.plist', 'compiled-inputs.json', 'frozen-citadel.png', 'gesture-guide-atlas.png',
                'RaceActionAtlas.png', 'AppIcon60x60@2x.png', 'AppIcon60x60@3x.png',
                'AppIcon76x76@2x.png', 'AppIcon83.5x83.5@2x.png', 'LauncherLegal',
                '_CodeSignature', 'embedded.mobileprovision', 'TouchArt'}
@@ -63,12 +63,16 @@ def validate_payload(app):
     art = app / 'TouchArt'
     expected = {'TouchBadgesHuman-v2.png', 'TouchBadgesOrc-v2.png',
                 'TouchBadgesNightElf-v2.png', 'TouchBadgesUndead-v2.png',
-                'TouchChrome-v3.png'}
+                'TouchChrome-v3.png', 'SettingsMetalBackground-v1.png', 'SettingsLion-v1.png'}
     assert art.is_dir() and {f.name for f in art.iterdir()} == expected, 'TouchArt inventory mismatch'
     for name in expected:
         file = art / name
         authored = ROOT / 'platform/ios/game/Art' / name
         assert file.is_file() and hashlib.sha256(file.read_bytes()).digest() == hashlib.sha256(authored.read_bytes()).digest(), 'TouchArt content mismatch: ' + name
+
+    tutorial = app / 'gesture-guide-atlas.png'
+    authored_tutorial = ROOT / 'platform/ios/game/LauncherArt/gesture-guide-atlas.png'
+    assert tutorial.is_file() and hashlib.sha256(tutorial.read_bytes()).digest() == hashlib.sha256(authored_tutorial.read_bytes()).digest(), 'Gesture tutorial art missing or changed'
 
 
 def toolchain_metadata():

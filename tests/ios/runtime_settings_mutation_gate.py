@@ -14,6 +14,8 @@ files=['platform/ios/game/PerformanceStats.h','platform/ios/game/ProcessStats.h'
        'tests/test_ios_touch_persistence.py',
        'tools/x86recomp/src/runtime/hle/native_runtime_options.h',
        'tools/x86recomp/src/runtime/hle/user32_window.cpp']
+files += ['platform/ios/game/'+name for name in ('PortraitLayout.h','CameraGesturePreferences.h','SkillGesturePreferences.h')]
+files += ['tests/ios/touch_chain.cpp.in','scripts/ios/run_bounded.py']
 def target(name):return scratch/name.replace('tools/x86recomp/','x86recomp/',1)
 files += [name for name in ['platform/ios/game/HudPresentation.h', 'platform/ios/game/CommandPopupModel.h', 'platform/ios/game/CameraFollow.h', 'tools/x86recomp/src/runtime/hle/native_runtime_options.h'] if name not in files]
 
@@ -40,7 +42,7 @@ def run(name,timeout):
 mutate.run_test=run
 sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
 before={name:sha(ROOT/name) for name in files}
-sys.argv=[__file__,'--only',','.join(['IOS-RTS'+str(i) for i in range(1,10)]+['IOS-PS1','IOS-PS2']+['IOS-CAT'+str(i) for i in range(1,6)]),
+sys.argv=[__file__,'--only',','.join(['IOS-RTS'+str(i) for i in range(1,10)]+['IOS-PS1','IOS-PS2','IOS-SP1','IOS-SP2']+['IOS-CAT'+str(i) for i in range(1,6)]),
           '--timeout','45','--tsv',str(scratch/'results.tsv')]
 try:result=mutate.main()
 finally:

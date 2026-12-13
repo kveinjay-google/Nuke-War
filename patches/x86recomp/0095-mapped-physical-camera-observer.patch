@@ -1,0 +1,54 @@
+--- a/src/runtime/hle/native_runtime_options.h
++++ b/src/runtime/hle/native_runtime_options.h
+@@ -7,6 +7,10 @@
+ inline constexpr uint32_t nativeHUDPointer=0xfffffff0u;
+ using NativeFramePointMapper=void(*)(int,int,int*,int*);
+ inline std::atomic<NativeFramePointMapper> nativeFramePointMapper{nullptr};
++// Passive notification after Win32 cursor mapping, on the input owner.
++// Positions and dimensions use game-client pixels, never host window pixels.
++using NativePhysicalCameraObserver=void(*)(int,int,int,int,bool,bool);
++inline std::atomic<NativePhysicalCameraObserver> nativePhysicalCameraObserver{nullptr};
+ inline std::atomic<bool> nativeMouseInvertY{false};
+ inline void SetMouseInvertY(bool invert){nativeMouseInvertY.store(invert,std::memory_order_relaxed);}
+ inline float PhysicalMouseY(float delta,bool touch){
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -565,6 +565,19 @@
+   }else tap.pressed=true;
+   nativeTargetDispatch=true;HandleSdlEvent(button);nativeTargetDispatch=false;
+ }
++// Observe the existing mapped cursor without changing or synthesizing input.
++void ObservePhysicalCamera(uint32_t hwnd,int x,int y,bool arrow=false) {
++  auto observer=hle::nativePhysicalCameraObserver.load();
++  if(!observer)return;
++  int width=0,height=0;bool focused=false;
++  {
++    std::lock_guard<std::recursive_mutex> lock(g_mu);
++    auto* window=Win(hwnd);if(!window)return;
++    GameClientSize(*window,&width,&height);focused=g_active==hwnd;
++  }
++  observer(x,y,width,height,focused,arrow);
++}
++
+ void HandleSdlEvent(const SDL_Event& input) {
+   if(!nativeTargetDispatch&&
+      (input.type==hle::NativeTouchButtonType()||input.type==hle::NativeCancelType()||
+@@ -648,6 +661,8 @@
+         break;
+       }
+       bool down = e.type == SDL_EVENT_KEY_DOWN;
++      if(down && (vk==0x25||vk==0x26||vk==0x27||vk==0x28))
++        ObservePhysicalCamera(h,0,0,true);
+       bool was_down = g_key_down[GenericVk(vk)];
+       SetKey(vk, down);
+       SetKey(GenericVk(vk), down);
+@@ -747,6 +762,9 @@
+         g_mouse_x = ox + px;
+         g_mouse_y = oy + py;
+       }
++      if(e.motion.which!=SDL_TOUCH_MOUSEID && e.motion.which!=SDL_PEN_MOUSEID &&
++         e.motion.which!=hle::nativeHUDPointer && e.motion.which!=kTestPointer)
++        ObservePhysicalCamera(h,g_mouse_x-ox,g_mouse_y-oy);
+       Post(h, WM_MOUSEMOVE, MouseKeys(), MkLparam(g_mouse_x - ox, g_mouse_y - oy));
+       break;
+     }

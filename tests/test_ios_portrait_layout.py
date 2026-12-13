@@ -32,7 +32,7 @@ struct Call{uint32_t entry,object;std::vector<uint32_t> args;};std::vector<Call>
 namespace recomp {void* g_proc=(void*)1;
 bool EvalGuestExpr(const char* s,uint32_t* v){unsigned p;return sscanf(s,"[0x%x]",&p)==1&&read(p,*v);}
 uint32_t CallGuest(Ctx& c,uint32_t entry,std::initializer_list<uint32_t> a){
- calls.push_back({entry,c.ecx,a});c.eax=99;c.esp+=40;if(fail)throw 7;return c.eax;
+ calls.push_back({entry,c.ecx,a});if(entry==0x6f605d90&&!fail)m[c.ecx+0x58]=*a.begin();c.eax=99;c.esp+=40;if(fail)throw 7;return c.eax;
 }}
 void fixture(){m.clear();m[0x6fab4f80]=0x1000;m[0x13c8]=0x5000;m[0x13fc]=0x6000;
  m[0x13dc]=0x2000;m[0x2000]=0x6f93f974;m[0x2090]=1;m[0x2124]=7;m[0x2128]=1;m[0x2154]=0x3000;
@@ -71,6 +71,27 @@ int main(){
  auto placed=calls.back().args;const double px=std::bit_cast<float>(placed[3])/.8,py=-std::bit_cast<float>(placed[4])/.6;
  check(px+.025<=.780001||px-.025>=.959999||py+.025<=.160001||py-.025>=.399999,"restored portrait avoids current detached minimap");refrozen::ios::hud::published={};
  calls.clear();m[0x13fc]=0;apply(c);check(calls.empty(),"no native calls in menu");
+ // A 132x81 stretched frame on a 2868x1320 phone becomes 81x81.
+ fixture();setTarget(0,{});calls.clear();
+ m[0x20058]=std::bit_cast<uint32_t>(.04f);
+ apply(c);
+ apply(c,2868,1320);
+ check(c.ecx==77&&c.esp==0x80000&&c.eax==88,"native width call restores guest context");
+ check(!calls.empty()&&calls.front().entry==0x6f605d90&&calls.front().object==0x20000,
+   "wide drawable changes native worker width");
+ check(near(std::bit_cast<float>(calls.front().args[0]),.04*1760/2868),
+   "portrait preserves equal pixel scale");
+ calls.clear();apply(c,1434,660);
+ check(calls.empty(),"same drawable aspect does not repeat width update");
+ calls.clear();apply(c,1600,1200);
+ check(!calls.empty()&&calls.front().entry==0x6f605d90&&near(std::bit_cast<float>(calls.front().args[0]),.04),
+   "returning to four by three restores authored width");
+ // Native hero frames enter the same path and retain the saved center.
+ fixture();m[0x10058]=std::bit_cast<uint32_t>(.04f);
+ calls.clear();setTarget(0,Point{.4,.3});apply(c,2868,1320);
+ check(calls.size()==3&&calls.front().object==0x10000&&calls.front().entry==0x6f605d90,
+   "hero width and saved position share native layout");
+ check(near(std::bit_cast<float>(calls.back().args[3]),.32),"hero saved center remains normalized");
  puts("PASS native portraits sampler, hold/drag, bounds, reset and original anchor calls (UIKit/GPU separate)");
 }
 ''')

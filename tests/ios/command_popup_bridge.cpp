@@ -1,4 +1,6 @@
 #include "CommandPopup.h"
+#include "CommandReadback.h"
+#include "GameCheats.h"
 #include "inventory_fixture.h"
 #include "runtime/runtime.h"
 #include "runtime/hle/present.h"
@@ -13,24 +15,44 @@
 using namespace refrozen::ios::popup;
 std::map<uint32_t,uint32_t> memory;
 uint64_t now=1000;SDL_Event pushed{};bool pushOK=true;unsigned worldClicks=0;
+unsigned commandGridReads=0;
+bool secondWindowAvailable=false;
 extern "C" Uint64 SDL_GetTicks(){return now;}
 extern "C" Uint64 SDL_GetTicksNS(){return now*1000000;}
 extern "C" Uint32 SDL_RegisterEvents(int){static Uint32 type=0x9000;return type++;}
 extern "C" bool SDL_PushEvent(SDL_Event* e);
-extern "C" SDL_WindowID SDL_GetWindowID(SDL_Window*){return 7;}
+extern "C" SDL_WindowID SDL_GetWindowID(SDL_Window* window){return window==reinterpret_cast<SDL_Window*>(1)?7:8;}
 extern "C" bool SDL_GetWindowSize(SDL_Window*,int* w,int* h){*w=1180;*h=820;return true;}
 namespace recomp::gfx {Presentation presentation{2360,1640,2400,1800,{20,80,2380,1720}};Presentation LastPresentation(){return presentation;}}
 bool dropAllowed=true,deferDrop=false,holdTargetMode=false;
 unsigned escapes=0;std::function<void()> duringClick;
+bool teleportNetwork=false,teleportReplay=false,terrainOK=true,teleportThrow=false;
+unsigned relocations=0,terrainPicks=0,stops=0;float teleportX=0,teleportY=0;
+std::function<void()> duringTerrain;
 int hitButton=0;unsigned clicked=0;int hitX=0,hitY=0;
 namespace recomp {
 uint32_t CallGuest(Ctx& c,uint32_t proc,std::initializer_list<uint32_t> args){
+ if(proc==0x6F53E670||proc==0x6F53F160){c.eax=proc==0x6F53E670?teleportNetwork:teleportReplay;return c.eax;}
+ if(proc==0x6F397900){
+  auto a=args.begin();
+  if(args.size()!=5||c.ecx!=0x35000||std::abs(std::bit_cast<float>(a[0])-.4f)>1e-6||std::abs(std::bit_cast<float>(a[1])-.36f)>1e-6||a[3]!=1||a[4]!=0||memory[a[2]]!=2||memory[a[2]+4]!=2)abort();
+  ++terrainPicks;memory[a[2]+0x10]=std::bit_cast<uint32_t>(1234.f);memory[a[2]+0x14]=std::bit_cast<uint32_t>(-567.f);
+  if(duringTerrain){auto f=std::move(duringTerrain);duringTerrain={};f();}
+  if(teleportThrow)throw std::runtime_error("terrain fault");c.eax=terrainOK?2:0;return c.eax;
+ }
+ if(proc==0x6F2A4B80){if(c.ecx!=0x7000||args.size()!=1||*args.begin()!=1)abort();++stops;return 0;}
+ if(proc==0x6F2A5D50){
+  auto a=args.begin();if(c.ecx!=0x7000||args.size()!=10||a[2]!=1||a[3]!=1||a[4]!=0xffffffff||a[5]||a[6]||a[7]||a[8]!=0xffffffff||a[9])abort();
+  teleportX=std::bit_cast<float>(memory[a[0]]);teleportY=std::bit_cast<float>(memory[a[1]]);++relocations;c.esp=1;c.eax=99;return 0;
+ }
  if(proc!=0x1234||args.size()!=4)abort();auto a=args.begin();if(a[0]!=1||a[2]!=27||(a[1]!=0x100&&a[1]!=0x101))abort();
  if(a[1]==0x100){++escapes;memory[0x11b4]=0x9000;}c.eax=999;c.esp=3;return 0;
 }
+uint32_t Rd32(uint32_t p){return memory.at(p);}
+void Wr32(uint32_t p,uint32_t v){memory[p]=v;}
 void* g_proc=reinterpret_cast<void*>(1);
-bool EvalGuestExpr(const char* text,uint32_t* v){unsigned p;if(sscanf(text,"[0x%x]",&p)!=1||!memory.count(p))return false;*v=memory[p];return true;}
-SDL_Window* SdlWindowFor(uint32_t hwnd){return hwnd==1?reinterpret_cast<SDL_Window*>(1):nullptr;}
+bool EvalGuestExpr(const char* text,uint32_t* v){unsigned p;if(sscanf(text,"[0x%x]",&p)!=1||!memory.count(p))return false;if(p==0x2124)++commandGridReads;*v=memory[p];return true;}
+SDL_Window* SdlWindowFor(uint32_t hwnd){return hwnd==1||(hwnd==2&&secondWindowAvailable)?reinterpret_cast<SDL_Window*>(uintptr_t(hwnd)):nullptr;}
 void ClientAreaSize(uint32_t,int* w,int* h){*w=2360;*h=1640;}
 namespace hle {void ClickNativeCommand(Ctx&,uint32_t hwnd,uint32_t proc,int x,int y,int button){hitButton=button;if(hwnd!=1||proc!=0x1234)abort();++clicked;hitX=x;hitY=y;if(button==3&&x==1283&&dropAllowed&&!deferDrop)memory[0x11b4]=0x9004;if(button==1)memory[0x11b4]=0x9000;if(duringClick){auto f=std::move(duringClick);duringClick={};f();}}}
 }
@@ -44,19 +66,33 @@ extern "C" bool SDL_PushEvent(SDL_Event* e){
 }
 void check(bool b,const char* s){if(!b){fprintf(stderr,"FAIL %s\n",s);exit(1);}}
 struct Device:recomp::gfx::Device {
- unsigned copies=0;bool change=false;
+ unsigned copies=0,syncCopies=0,starts=0,drops=0;bool change=false,ready=true;
+ std::map<uint32_t,recomp::gfx::Rect> pending;std::function<void()> duringCopy;
+ uint32_t StartReadBack(const recomp::gfx::Rect& r) override {check(pending.empty(),"at most one pending GPU copy");pending[++starts]=r;return starts;}
+ bool ReadBackReady(uint32_t t) override {return pending.count(t)&&ready;}
+ void FinishReadBack(uint32_t t,void* dst,uint32_t pitch,recomp::gfx::Format fmt) override {
+  check(pending.count(t),"ticket consumed exactly once");auto r=pending.at(t);pending.erase(t);
+  if(!dst){++drops;return;}check(ready,"unfinished GPU copy never waited on");copy(r,dst,pitch,fmt);
+ }
+
  void ReadBack(const recomp::gfx::Rect& r,void* dst,uint32_t pitch,recomp::gfx::Format) override {
+  ++syncCopies;copy(r,dst,pitch,recomp::gfx::Format::X8R8G8B8);
+ }
+ void copy(const recomp::gfx::Rect& r,void* dst,uint32_t pitch,recomp::gfx::Format){
   ++copies;check(r.left>=0&&r.top>=0&&r.right<=2360&&r.bottom<=1640,"bounded source ROI");
   check(pitch==uint32_t((r.right-r.left)*4),"tight pitch");memset(dst,0x75,size_t(pitch)*(r.bottom-r.top));
   if(change)memory[0x7010]++;
+  if(duringCopy){auto f=std::move(duringCopy);duringCopy={};f();}
  }
 };
 int main(){
- popupFixture(memory);install();Device dev;recomp::Ctx c{};c.eax=123;c.esp=0x10000;
+ popupFixture(memory);install();install();check(recomp::hle::nativePhysicalCameraObserver.load()!=nullptr,"physical camera observer installed");Device dev;recomp::Ctx c{};c.eax=123;c.esp=0x10000;
  auto pick=[](uint32_t target=0x7000){selectedPickObserver.load()(target,std::bit_cast<uint32_t>(.4f),std::bit_cast<uint32_t>(.3f),0x11000);};
- auto present=[&]{cameraUpdated(0x1112c);recomp::hle::presentObserver.load()(dev,2360,1640);};
+ int outputWidth=2360,outputHeight=1640;
+ auto present=[&]{cameraUpdated(0x1112c);recomp::hle::presentObserver.load()(dev,outputWidth,outputHeight);};
  auto dispatch=[&](uint32_t hwnd=1){recomp::hle::nativeCommandHandler.load()(c,hwnd,0x1234,uint32_t(pushed.user.code));};
- setEnabled(true);present();
+ setEnabled(true);const auto surfaceReads=commandGridReads;present();
+ check(commandGridReads-surfaceReads==1,"one surface sample shares command state with inventory");
  check(surfaceMinimap({.1,.85}),"minimap navigation uses original frame without overhead anchor");
  check(!surfaceMinimap({.5,.5})&&!surfaceMinimap({NAN,.85}),"world and nonfinite points reject minimap");
  now+=751;check(!surfaceMinimap({.1,.85}),"expired minimap frame rejected");
@@ -70,6 +106,7 @@ int main(){
  memory[0x11b4]=0x9004;pick();present();check(!latest(),"mouse-down temporary mode waits for release");memory[0x11b4]=0x9000;now+=20;present();check(bool(latest()),"release normal mode anchors selected target");dismiss();dev.copies=0;
  pick();present();auto first=latest();check(first&&first->state.valid&&first->bgra->size()<2360*1640*4,"production ROI snapshot");
  check(std::abs(first->anchor.y-.4)<1e-7,"bridge uses actual model roof not tapped center");
+ check(first->commands[0].name=="Train Peasant"&&first->commands[0].costs[0]==75&&first->commands[0].costs[3]==1,"production capture copies original title and cost");
  now=1100;present();check(dev.copies==1,"capture limited to four Hz");
  memory[0xe08c]=std::bit_cast<uint32_t>(1.f);now=1115;present();auto moved=latest();
  check(moved&&moved->id==first->id&&std::abs(moved->anchor.y-.35)<1e-7,"roof position updates between pixel captures");
@@ -139,7 +176,7 @@ int main(){
  check(queueInventory(*item,7,std::nullopt,0),"inventory inspection queues hover");pushed.type=0;dispatch();
  check(clicked==beforeInventory&&pushed.type==SDL_EVENT_MOUSE_MOTION&&pushed.motion.which==recomp::hle::nativeHUDPointer&&pushed.motion.state==0,"inventory inspection never clicks");
  check(std::abs(pushed.motion.x-float((20.+1283.)*1179/2400))<.01&&std::abs(pushed.motion.y-float((80.+1270.)*819/1800))<.01,"inventory hover uses original slot and fitted Retina presentation");
- check(!queueInventory(*item,7,Point{.5,.5},0)&&!queueInventory(*item,7,std::nullopt,1),"inventory inspection rejects targets and use button");
+ check(!queueInventory(*item,7,Point{.5,.5},0)&&!queueInventory(*item,7,Point{.5,.5},1)&&!queueInventory(*item,7,std::nullopt,2),"inventory hover and use reject targets and middle button");
  check(queueInventory(*item,7),"tap inventory queues original drop");check(!queueInventory(*item,7),"one inventory request outstanding");dispatch();
  check(clicked==beforeInventory+1&&hitButton==3&&hitX==1283&&hitY==1270,"inventory tap reaches original right slot");dispatch();check(clicked==beforeInventory+1,"inventory duplicate ignored");
  memory[0x11b4]=0x9000;now+=100;present();item=surfaceInventory({.55,.77});
@@ -216,6 +253,32 @@ int main(){
  memory[0x11b4]=0x9004;now+=16;present();memory[0x32008]=123;dispatch();
  check(clicked==start+1,"rearrange rechecks destination before target");
 
+ // Recall resolves the original standard scroll wherever the player put it.
+ auto portalFixture=[&](unsigned slot){setEnabled(false);inventoryFixture(memory);
+  memory[0x32000+slot*8]=0x73747770;setEnabled(true);now+=300;present();};
+ setEnabled(false);inventoryFixture(memory);setEnabled(true);now+=300;present();
+ check(!queueTownPortal(7),"town portal requires standard scroll");
+ for(unsigned slot=0;slot<6;++slot){
+  portalFixture(slot);auto before=clicked;auto targets=worldClicks;
+  check(queueTownPortal(7),"town portal resolves all six inventory slots");
+  check(!queueTownPortal(7),"town portal allows one pending request");dispatch();
+  check(clicked==before+1&&hitButton==1&&std::abs(hitX-int((.435+.04*(slot%2))/.8*2360))<=1&&std::abs(hitY-int((1-(.135-.035*(slot/2))/.6)*1640))<=1,"town portal uses original left slot without synthesizing target");
+  dispatch();now+=16;present();dispatch();
+  check(clicked==before+1&&worldClicks==targets,"town portal never replays or chooses destination");
+ }
+ portalFixture(5);memory[0x40070+5*12]=memory[0x40074+5*12]=UINT32_MAX;now+=100;present();
+ check(!queueTownPortal(7),"town portal requires live item reference");
+ portalFixture(5);now+=751;check(!queueTownPortal(7),"town portal rejects expired cache");
+ portalFixture(5);check(!queueTownPortal(0),"town portal rejects missing window");
+ pushOK=false;check(!queueTownPortal(7),"town portal reports enqueue failure");pushOK=true;
+ start=clicked;check(queueTownPortal(7),"town portal enqueue recovers");memory[0x32028]=0x73746f70;dispatch();
+ check(clicked==start,"town portal owner rejects replaced scroll");
+ portalFixture(5);start=clicked;check(queueTownPortal(7),"town portal changed selection candidate");memory[0x7010]++;dispatch();
+ check(clicked==start,"town portal owner rejects changed selection");
+ portalFixture(5);check(queueTownPortal(8),"town portal other window candidate");dispatch();
+ check(clicked==start,"town portal owner rejects wrong window");
+ portalFixture(5);setEnabled(false);check(!queueTownPortal(7),"town portal disabled overlay rejects use");
+
  // Hero skill snapshots have no dependence on a roof pick, and dispatch only
  // real current command cells. These paths execute production CommandPopup.cpp.
  auto heroFixture=[&]{setEnabled(false);inventoryFixture(memory);memory[0x7030]=0x48616d67;memory[0x705c]=0;memory[0x7058]=0;
@@ -225,11 +288,45 @@ int main(){
   setEnabled(true);now+=300;cameraUpdated(0x3512c);present();};
  heroFixture();auto hero=latestHero();
  check(hero&&hero->hero&&hero->heroOrigin,"hero skills captured automatically without a world pick");
+ check(hero->commands[8].name=="Train Peasant"&&hero->commands[8].costs[0]==75,"hero capture copies original title and cost");
  check(!latest(),"automatic hero dock does not fabricate overhead popup");
+ auto stableGridReads=commandGridReads;
+ for(unsigned tick=0;tick<5;++tick){now+=16;present();}
+ fprintf(stderr,"stable hero five ticks grid reads=%u\n",commandGridReads-stableGridReads);
+ check(commandGridReads==stableGridReads,"stable hero ticks avoid full command grid before capture deadline");
  auto heroCopies=dev.copies;now+=100;present();check(dev.copies==heroCopies,"hero pixel capture bounded to four Hz");
+ auto copyFields=[&](uint32_t from,uint32_t to,uint32_t bytes){
+  std::vector<std::pair<uint32_t,uint32_t>> fields;
+  for(const auto& [address,value]:memory)if(address>=from&&address<from+bytes)fields.emplace_back(to+address-from,value);
+  for(const auto& [address,value]:fields)memory[address]=value;
+ };
+ heroFixture();auto previousHero=latestHero();++memory[0x7010];now+=16;present();
+ check(latestHero()&&latestHero()->id!=previousHero->id&&latestHero()->state.selection.units[0].generation==43,"hero generation changes refresh on next frame");
+ heroFixture();memory[0x7058]=1;now+=16;present();check(!latestHero(),"hero ownership loss hides dock on next frame");
+ heroFixture();previousHero=latestHero();memory[0x3028]=1;memory[0x305c]=0x4000;memory[0x7058]=1;now+=16;present();
+ check(latestHero()&&latestHero()->id!=previousHero->id,"local player changes refresh on next frame");
+ heroFixture();previousHero=latestHero();memory[0x1214]=memory[0x11b4]=0x9100;now+=16;present();
+ check(latestHero()&&latestHero()->id!=previousHero->id,"normal controller changes refresh on next frame");
+ heroFixture();memory[0x11b4]=0x9100;now+=16;present();check(!latestHero(),"non-normal controller immediately hides old dock");
+ heroFixture();previousHero=latestHero();copyFields(0x3000,0x43000,0x100);memory[0x6FAB65F4]=0x43000;now+=16;present();
+ check(latestHero()&&latestHero()->id!=previousHero->id,"game identity changes refresh on next frame");
+ heroFixture();previousHero=latestHero();copyFields(0x4000,0x44000,0x40);memory[0x3058]=0x44000;now+=16;present();
+ check(latestHero()&&latestHero()->id!=previousHero->id,"player object changes refresh on next frame");
+ heroFixture();previousHero=latestHero();copyFields(0x1000,0x45000,0x400);memory[0x6FAB4F80]=0x45000;now+=16;present();
+ check(latestHero()&&latestHero()->state.ui==0x45000&&latestHero()->id!=previousHero->id,"map UI changes refresh on next frame");
+ heroFixture();previousHero=latestHero();outputWidth=2000;outputHeight=1400;now+=16;present();
+ check(latestHero()&&latestHero()->sourceWidth==2000&&latestHero()->sourceHeight==1400&&latestHero()->id!=previousHero->id,"drawable size changes refresh on next frame");
+ outputWidth=2360;outputHeight=1640;
+ heroFixture();previousHero=latestHero();memory[0x53808]=852123;now+=249;present();
+ check(latestHero()->id==previousHero->id,"unchanged owner retains pixels until capture deadline");
+ now+=1;present();check(latestHero()&&latestHero()->id!=previousHero->id&&latestHero()->state.cells[8].command[2]==852123,"hero command changes appear within capture deadline");
+ heroFixture();previousHero=latestHero();dev.duringCopy=[&]{copyFields(0x3000,0x43000,0x100);memory[0x6FAB65F4]=0x43000;};
+ now+=250;present();check(!latestHero(),"owner change during readback rejects stale hero capture");
+ heroFixture();hero=latestHero();
  auto castStart=clicked;
  check(queueSkill(hero,8,7,Point{.6,.4}),"hero drag requests real ability slot");dispatch();
  check(clicked==castStart+1&&hitButton==1&&hitX==1814&&hitY==1544,"hero ability click uses original slot not QWER");
+ check(!latestHero(),"skill dispatch invalidates old hero capture immediately");
  now+=16;auto waitingTargets=worldClicks;present();check(worldClicks==waitingTargets,"normal mode cannot synthesize a target");
  auto noTarget=worldClicks;now+=751;present();check(worldClicks==noTarget,"refused or immediate spell never emits ground move");
  heroFixture();hero=latestHero();
@@ -352,5 +449,126 @@ int main(){
  memory[0x11b4]=0x9004;memory[0x9010]=memory[0x50004];memory[0x9014]=memory[0x50008];memory[0x9018]=memory[0x50010];
  now+=16;present();dispatch();now+=16;present();moves=clicked;suspendHeroMovement();dispatch();
  check(clicked==moves,"new gesture revokes deferred skill already offered to SDL");
+ // Independent contract derived from the pinned SetUnitPosition and picker ABI.
+ auto teleportFixture=[&]{heroFixture();secondWindowAvailable=true;memory[0x6F931934+0x180]=0x6F2A5D50;
+  refrozen::ios::gameCheats.reset();refrozen::ios::gameCheats.observe(0x1000,0x3000,1,refrozen::ios::CheatAvailability::Ready);
+  for(unsigned i=0;i<64;++i)memory[c.esp-256+i*4]=0xface0000+i;
+  teleportNetwork=teleportReplay=teleportThrow=false;terrainOK=true;duringTerrain={};cameraUpdated(0x3512c);
+ };
+ teleportFixture();check(armTeleport(7)&&teleportArmed(),"teleport arms offline owned hero");
+ check(!queueTeleport(7,{.1,.85})&&teleportArmed(),"teleport minimap browsing preserves arm");
+ check(!queueTeleport(7,{NAN,.4})&&!queueTeleport(7,{.5,.95}),"teleport rejects invalid and HUD targets");
+ now+=3000;cameraUpdated(0x3512c);present();check(teleportArmed(),"teleport browsing is not a short command lease");
+ check(queueTeleport(7,{.5,.4})&&!teleportArmed(),"teleport target queues once");
+ const auto context=c;const unsigned before=relocations;dispatch();
+ check(relocations==before+1&&stops==1&&teleportX==1234&&teleportY==-567,"teleport uses original terrain and collision relocation ABI");
+ check(!std::memcmp(&context,&c,sizeof c),"teleport restores complete guest context");
+ for(unsigned i=0;i<64;++i)check(memory[c.esp-256+i*4]==0xface0000+i,"teleport restores scratch words");
+ dispatch();check(relocations==before+1,"teleport ticket cannot replay");
+ teleportFixture();memory[0x7058]=1;present();check(!armTeleport(7),"teleport refuses enemy hero");
+ teleportFixture();memory[0x7030]=0x68666f6f;present();check(!armTeleport(7),"teleport refuses nonhero selection");
+ teleportFixture();refrozen::ios::gameCheats.observe(0x1000,0x3000,1,refrozen::ios::CheatAvailability::Network);check(!armTeleport(7),"teleport refuses network arm");
+ auto rejected=[&](const char* name,auto change){teleportFixture();check(armTeleport(7)&&queueTeleport(7,{.5,.4}),"teleport rejection candidate");unsigned n=relocations;change();dispatch();check(relocations==n,name);};
+ rejected("teleport rechecks live network",[&]{teleportNetwork=true;});
+ rejected("teleport rechecks live replay",[&]{teleportReplay=true;});
+ rejected("teleport refuses changed selection identity",[&]{++memory[0x7010];});
+ rejected("teleport refuses changed game",[&]{memory[0x12328]=memory[0x3028];memory[0x12358]=memory[0x3058];memory[0x6FAB65F4]=0x12300;});
+ rejected("teleport refuses changed ownership",[&]{memory[0x7058]=1;});
+ rejected("teleport rejects stale queued target",[&]{now+=751;});
+ rejected("teleport rejects lost terrain",[&]{terrainOK=false;});
+ rejected("teleport cancel revokes queued request",[&]{cancelTeleport();});
+ rejected("teleport suspension revokes request",[&]{setEnabled(false);});
+ rejected("teleport session revokes queued request",[&]{refrozen::ios::gameCheats.reset();});
+ rejected("teleport same-map session epoch revoked",[&]{refrozen::ios::gameCheats.observe(0x1000,0x3000,2,refrozen::ios::CheatAvailability::Ready);});
+ rejected("teleport rechecks identity after terrain callbacks",[&]{duringTerrain=[&]{++memory[0x7010];};});
+ rejected("teleport cancel during terrain revokes request",[&]{duringTerrain=[&]{cancelTeleport();};});
+ rejected("teleport changed camera rejected",[&]{memory[0x1013c]=std::bit_cast<uint32_t>(2.f);cameraUpdated(0x3512c);});
+ rejected("teleport wrong window rejected",[&]{dispatch(2);});
+ teleportFixture();memory[0x3512c]=std::bit_cast<uint32_t>(0.f);now+=300;cameraUpdated(0x3512c);present();
+ check(armTeleport(7)&&!queueTeleport(7,{.1,.85})&&teleportArmed(),"teleport expanded world excludes minimap");
+ teleportFixture();check(armTeleport(7),"teleport event failure candidate");pushOK=false;
+ check(!queueTeleport(7,{.5,.4})&&teleportArmed(),"teleport queue failure preserves targeting");pushOK=true;
+ check(queueTeleport(7,{.5,.4}),"teleport queue retries after pressure");dispatch();
+ teleportFixture();check(armTeleport(7)&&queueTeleport(7,{.5,.4}),"teleport exception candidate");
+ teleportThrow=true;auto saved=c;bool threw=false;try{dispatch();}catch(const std::runtime_error&){threw=true;}
+ check(threw&&!std::memcmp(&saved,&c,sizeof c),"teleport exception preserves context");
+ for(unsigned i=0;i<64;++i)check(memory[c.esp-256+i*4]==0xface0000+i,"teleport exception restores scratch");
+ // Worker classification is sampled on the guest owner with full ownership
+ // and selection identities, never inferred from localized names or art.
+ popupFixture(memory);install();setEnabled(true);now+=1000;
+ memory[0x7058]=0;memory[0x7248]=0x10;pick();present();
+ check(latest()&&latest()->worker,"owner snapshot identifies selected local worker");
+ memory[0x7058]=1;now+=300;present();
+ check(latest()&&!latest()->worker,"foreign worker never auto opens construction");
+ memory[0x7058]=0;memory[0x7248]=0;now+=300;present();
+ check(latest()&&!latest()->worker,"combat unit never auto opens construction");
+ // GPU deliberately remains busy. No host sleep or real allocation storm.
+ popupFixture(memory);install();setEnabled(true);now+=1000;dev.ready=false;pick();present();
+ check(!latest()&&dev.syncCopies==0,"busy GPU capture returns without synchronous readback");
+ const auto starts=dev.starts;
+ for(int i=0;i<20;++i){now+=10;present();}
+ check(dev.starts==starts&&dev.pending.size()==1,"busy GPU capture stays bounded across frames");
+ dev.ready=true;present();check(latest()&&latest()->bgra->at(0)==0x75,"ready GPU copy publishes correct pixels");
+ check(dev.pending.empty(),"completed ticket released");
+ now+=300;dev.ready=false;present();auto old=latest();
+ memory[0x7010]++;dev.ready=true;now+=10;present();
+ check(!latest()||latest()->state.selection!=old->state.selection,"selection change discards delayed pixels");
+ popupFixture(memory);install();setEnabled(true);now+=1000;dev.ready=false;pick();present();
+ setEnabled(false);present();check(dev.pending.empty()&&!latest(),"disabled overlay cancels pending copy");
+ setEnabled(true);pick();present();now+=800;dev.ready=true;present();
+ check(!latest()||latest()->born>now-750,"expired download cannot refresh command lease");
+ popupFixture(memory);install();setEnabled(true);now+=1000;
+ {Device temporary;temporary.ready=false;pick();cameraUpdated(0x1112c);recomp::hle::presentObserver.load()(temporary,2360,1640);}
+ dev.ready=true;present();check(bool(latest()),"destroyed device ticket safely discarded before replacement");
+ popupFixture(memory);install();setEnabled(true);now+=1000;pick();
+ dev.duringCopy=[]{setEnabled(false);setEnabled(true);};present();
+ check(!latest(),"disable reenable during copy cannot publish old epoch");
+ dev.ready=false;now+=1000;present();const auto beforeResize=dev.drops;
+ cameraUpdated(0x1112c);recomp::hle::presentObserver.load()(dev,1180,820);
+ check(dev.drops==beforeResize+1,"resolution change cancels old size download");
+ dev.ready=true;cameraUpdated(0x1112c);recomp::hle::presentObserver.load()(dev,1180,820);
+ check(latest()&&latest()->sourceWidth==1180,"resized download publishes matching coordinates");
+ // Both UI consumers in one presentation reuse the one completed ROI.
+ CommandReadback shared;Device sharedGPU;shared.begin(sharedGPU,1,true);
+ auto grid=std::make_shared<Snapshot>();grid->width=8;grid->height=8;grid->sourceWidth=8;grid->sourceHeight=8;
+ auto gridA=shared.capture(grid,now),gridB=shared.capture(grid,now);
+ check(gridA&&gridB&&gridA->bgra==gridB->bgra&&sharedGPU.starts==1,"same presentation consumers share one GPU copy");
+ shared.begin(sharedGPU,1,true);auto gridC=shared.capture(grid,now+250);
+ check(gridC&&gridC->bgra!=gridA->bgra&&sharedGPU.starts==2,"next refresh captures changing cooldown pixels");
+ // Item action feedback follows the original controller, never a queued click.
+ setEnabled(false);inventoryFixture(memory);setEnabled(true);now+=300;present();
+ auto hintItem=surfaceInventory({.55,.77});check(bool(hintItem),"item action fixture available");
+ now+=100;present();
+ check(refreshInventory(*hintItem).has_value(),"item action refresh renews unchanged identity");
+ check(queueInventory(*hintItem,7,std::nullopt,1),"item action use queues");dispatch();present();
+ check(inventoryTargetAction()==0,"instant item use never shows target hint");
+ memory[0x11b4]=0x9004;now+=16;present();
+ check(inventoryTargetAction()==1,"item use hint requires actual original target controller");
+ now+=2000;present();check(inventoryTargetAction()==1,"item target hint survives deliberate aiming");
+ now+=751;check(inventoryTargetAction()==0,"item target hint expires if presentations stop");
+ present();check(inventoryTargetAction()==1,"fresh presentation restores confirmed target feedback");
+ memory[0x11b4]=0x9000;now+=16;present();
+ check(inventoryTargetAction()==0,"item target hint clears on original completion");
+ // A still-valid but older UI snapshot must not shorten a fresh click's grace.
+ now+=300;present();hintItem=surfaceInventory({.55,.77});now+=600;
+ check(queueInventory(*hintItem,7,std::nullopt,1),"older item snapshot still dispatches within lease");dispatch();present();
+ memory[0x11b4]=0x9004;now+=16;present();
+ check(inventoryTargetAction()==1,"item target grace starts at dispatch not snapshot");
+ memory[0x11b4]=0x9000;now+=16;present();
+ now+=300;present();hintItem=surfaceInventory({.55,.77});
+ check(queueInventory(*hintItem,7,std::nullopt,1),"refused item queues original request");dispatch();
+ now+=300;present();memory[0x11b4]=0x9004;now+=16;present();
+ check(inventoryTargetAction()==0,"refused item cannot acquire a later unrelated target");
+ memory[0x11b4]=0x9000;now+=300;present();hintItem=surfaceInventory({.55,.77});
+ deferDrop=false;dropAllowed=true;
+ check(queueInventory(*hintItem,7,std::nullopt,3),"explicit drop give queues right click");dispatch();now+=16;present();
+ check(inventoryTargetAction()==3,"drop give hint follows original right target");
+ memory[0x40074]++;now+=100;present();
+ check(inventoryTargetAction()==0&&!refreshInventory(*hintItem),"replaced item revokes menu and target hint");
+ setEnabled(false);inventoryFixture(memory);setEnabled(true);now+=300;present();hintItem=surfaceInventory({.55,.77});
+ now+=751;check(!refreshInventory(*hintItem),"stalled presentation revokes item action lease");
+ present();hintItem=surfaceInventory({.55,.77});
+ check(queueInventory(*hintItem,7,std::nullopt,3),"suspension hint candidate");dispatch();present();setEnabled(false);
+ check(inventoryTargetAction()==0&&!refreshInventory(*hintItem),"suspension clears item controls");
  puts("PASS production popup capture and owner callback");
 }

@@ -1,0 +1,71 @@
+--- a/src/runtime/dispatch.cpp
++++ b/src/runtime/dispatch.cpp
+@@ -12,6 +12,7 @@
+ #include <signal.h>
+ #include <unistd.h>
+ 
++#include <array>
+ #include <chrono>
+ #include <cstdarg>
+ #include <fcntl.h>
+@@ -44,6 +45,41 @@
+ std::vector<CodeRange> g_dlls;
+ const LiftedFn* g_lifted = nullptr;
+ uint32_t g_lifted_count = 0;
++
++// Whole 64 KiB guest pages can select their DLL without scanning modules.
++// Partial pages (including overlaps) retain the ordered scan below. Built
++// only after g_dlls stops growing, before any guest threads are started.
++std::array<const CodeRange*, 65536> g_dll_pages{};
++bool g_dll_page_index_valid = false;
++
++void BuildDllPageIndex() {
++  g_dll_pages.fill(nullptr);
++  g_dll_page_index_valid = false;
++  for (const CodeRange& d : g_dlls) {
++    if (!d.size) continue;
++    const uint64_t end = uint64_t(d.lo) + d.size;
++    // Preserve unsigned range semantics even for an unexpected wrapped
++    // code span. No page lookup is safe in this case: use the old scan.
++    if (end > (uint64_t(1) << 32)) return;
++    const uint32_t last = uint32_t((end - 1) >> 16);
++    for (uint32_t page = d.lo >> 16; page <= last; ++page) {
++      const uint64_t begin = uint64_t(page) << 16;
++      g_dll_pages[page] = (d.lo <= begin && end >= begin + 0x10000)
++                              ? &d : nullptr;
++    }
++  }
++  g_dll_page_index_valid = true;
++}
++
++const CodeRange* FindDllRange(uint32_t target) {
++  if (g_dll_page_index_valid)
++    if (const CodeRange* r = g_dll_pages[target >> 16]) return r;
++  const CodeRange* r = nullptr;
++  // Last matching DLL wins, exactly as the original dispatcher.
++  for (const CodeRange& d : g_dlls)
++    if (target - d.lo < d.size) r = &d;
++  return r;
++}
+ 
+ CodeRange TextOf(const PeImage& img) {
+   CodeRange r;
+@@ -363,6 +399,7 @@
+              "recomp_lift --module, at the same --base)",
+              m.name.c_str(), m.img.image_base, m.img.entry);
+   }
++  BuildDllPageIndex();
+ }
+ 
+ // "game.dll+0x52C3F8" for an address inside a mapped image, else the VA.
+@@ -387,9 +424,7 @@
+       hle::CallThunk(c, target);
+       return;
+     }
+-    r = nullptr;
+-    for (const CodeRange& d : g_dlls)
+-      if (target - d.lo < d.size) r = &d;
++    r = FindDllRange(target);
+     if (!r) {
+       // Nothing there: Windows raises an access violation (execute), which
+       // the guest's handlers (or the loader's frame) may take. Committed

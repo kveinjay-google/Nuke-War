@@ -1,0 +1,20 @@
+diff --git a/src/runtime/hle/user32_window.cpp b/src/runtime/hle/user32_window.cpp
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -1100,7 +1100,15 @@
+ 
+ }  // namespace
+ 
+-bool OnMainThread() { return std::this_thread::get_id() == g_main_thread_id; }
++bool OnMainThread() {
++#if defined(SDL_PLATFORM_ANDROID)
++  // System.loadLibrary runs initializers on the Java UI thread. The Android
++  // entry initializes SDL video on its game thread before entering RunProcess.
++  return SDL_IsMainThread();
++#else
++  return std::this_thread::get_id() == g_main_thread_id;
++#endif
++}
+ 
+ void EnsureSdlVideo() {
+   if (g_sdl_up) return;

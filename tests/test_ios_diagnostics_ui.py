@@ -28,11 +28,13 @@ def run(command,timeout=40):
     result.check_returncode()
     return result.stdout.strip()
 sdk=run(['xcrun','--sdk','iphonesimulator','--show-sdk-path'])
+storm=Path(os.environ.get('REFROZEN_SIM_STORM_BUILD',ROOT/'build/import-ui-sim-zh/storm-build'))
+assert (storm/'_deps/map_stormlib-build/libstorm.a').is_file(),'Run test_ios_game_import_ui.py first or set REFROZEN_SIM_STORM_BUILD'
 run(['xcrun','clang++','-std=c++20','-O2','-fobjc-arc','-target','arm64-apple-ios16.0-simulator',
      '-isysroot',sdk,'-Wno-deprecated-declarations','-I'+str(SOURCE),
      '-I'+str(ROOT/'tools/x86recomp/src'),
      str(ROOT/'tests/ios/diagnostics-ui/Harness.mm'),str(SOURCE/'Diagnostics.mm'),
-     '-lz','-framework','UIKit','-framework','Foundation','-framework','UniformTypeIdentifiers',
+     '-I'+str(storm/'_deps/map_stormlib-src/src'),str(storm/'_deps/map_stormlib-build/libstorm.a'),'-lbz2','-lz','-framework','CoreGraphics','-framework','QuartzCore','-framework','UIKit','-framework','Foundation','-framework','UniformTypeIdentifiers',
      '-o',str(app/'DiagnosticTest')],60)
 (app/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleExecutable='DiagnosticTest',CFBundleIdentifier=bundle,
     CFBundleName='DiagnosticTest',CFBundleVersion='1',CFBundlePackageType='APPL',MinimumOSVersion='16.0',
@@ -69,7 +71,7 @@ try:
     path=container/'Documents'/(run_id+'-result.json')
     await_file(path,pid,30)
     data=json.loads(path.read_text())
-    for key in ['sheet','anchor','previous_session','private_excluded','phases','localized','runtime_reports']:
+    for key in ['sheet','anchor','previous_session','private_excluded','phases','localized','runtime_reports','native_entries']:
         if not data[key]:
             print('FAIL '+key,flush=True)
             sys.exit(1)

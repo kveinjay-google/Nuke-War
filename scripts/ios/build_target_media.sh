@@ -21,6 +21,40 @@ for source in SDL3-3.4.18 ffmpeg-8.1.1; do
     tar -xf "tools/macos-deps-archives/$source.$ext" -C "$PREFIX/.sources/$source" --strip-components 1
   fi
 done
+# iOS-only, opt-in completion diagnostics. Reuse the pinned source/cache, and
+# reject a partial/conflicting patch instead of silently building another tree.
+SDL_SOURCE="$PREFIX/.sources/SDL3-3.4.18"
+PRESENTED_ONLY_PATCH="$ROOT/patches/sdl3/0010-ios-independent-presented-feedback.patch"
+PRESENTED_ONLY_APPLIED=0
+if git -C "$SDL_SOURCE" apply --reverse --check "$PRESENTED_ONLY_PATCH" 2>/dev/null; then
+  PRESENTED_ONLY_APPLIED=1
+  # Check the superseded patch in an isolated copy. Checking only 0010's
+  # allocation hunk would miss a truncated header or missing 0009 callback.
+  # Keep this small build receipt; never unapply patches in the live source.
+  SDL_PATCH_CHECK="$(mktemp -d "$ROOT/build/ios-sdl-patch-check.XXXXXX")"
+  mkdir -p "$SDL_PATCH_CHECK/src/gpu/metal"
+  for SDL_PATCH_FILE in SDL_gpu_metal.m SDL_nukewar_presented.h SDL_nukewar_presented_objc.h; do
+    cp "$SDL_SOURCE/src/gpu/metal/$SDL_PATCH_FILE" "$SDL_PATCH_CHECK/src/gpu/metal/$SDL_PATCH_FILE"
+  done
+  git -C "$SDL_PATCH_CHECK" apply --reverse "$PRESENTED_ONLY_PATCH"
+  git -C "$SDL_PATCH_CHECK" apply --reverse --check "$ROOT/patches/sdl3/0009-ios-presented-feedback.patch"
+fi
+for TIMING_PATCH in "$ROOT/patches/sdl3/0008-ios-metal-completion-timing.patch" \
+                    "$ROOT/patches/sdl3/0009-ios-presented-feedback.patch"; do
+  # 0010 intentionally replaces 0009's allocation condition. Its reverse
+  # check verifies that superseding hunk; do not reapply the older condition.
+  if [[ "$PRESENTED_ONLY_APPLIED" = 1 && "$TIMING_PATCH" = */0009-ios-presented-feedback.patch ]]; then
+    continue
+  fi
+  if ! git -C "$SDL_SOURCE" apply --reverse --check "$TIMING_PATCH" 2>/dev/null; then
+    git -C "$SDL_SOURCE" apply --check "$TIMING_PATCH"
+    git -C "$SDL_SOURCE" apply "$TIMING_PATCH"
+  fi
+done
+if [[ "$PRESENTED_ONLY_APPLIED" = 0 ]]; then
+  git -C "$SDL_SOURCE" apply --check "$PRESENTED_ONLY_PATCH"
+  git -C "$SDL_SOURCE" apply "$PRESENTED_ONLY_PATCH"
+fi
 cmake -S "$PREFIX/.sources/SDL3-3.4.18" -B build/ios-sdl-runtime -G Ninja \
   -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$SDK" -DCMAKE_OSX_ARCHITECTURES=arm64 \
   -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 -DCMAKE_INSTALL_PREFIX="$PREFIX" \

@@ -1,0 +1,42 @@
+--- a/src/runtime/gfx/device.h
++++ b/src/runtime/gfx/device.h
+@@ -190,6 +190,10 @@
+   // or nearest filtering (Direct3D 9's StretchRect).
+   virtual void StretchRect(ColorTarget src, const Rect& sr, ColorTarget dst, const Rect& dr,
+                            bool linear) = 0;
++  // Optional host compositor fast path. Fill exact backbuffer pixels, ignoring
++  // guest viewport/scissor/blend/depth without changing any guest state. False
++  // means unsupported current pass and guarantees no recorded work or effects.
++  virtual bool TryFillBackbuffer(const Rect&, uint32_t) { return false; }
+ 
+   // ---- 2D (DirectDraw Blt onto the back buffer / render target)
+   // Copies `src_rect` of a linear image into `dst_rect` of the current
+--- a/src/runtime/gfx/gpu_device.cpp
++++ b/src/runtime/gfx/gpu_device.cpp
+@@ -828,6 +828,26 @@
+     bi.filter = linear ? SDL_GPU_FILTER_LINEAR : SDL_GPU_FILTER_NEAREST;
+     SDL_BlitGPUTexture(cmd, &bi);
+     Submit(cmd);
++  }
++
++  bool TryFillBackbuffer(const Rect& r, uint32_t color) override {
++    std::lock_guard<std::recursive_mutex> l(mu_);
++    // Never switch the guest's render targets or touch another MRT attachment.
++    if (pass_color_ != backbuffer_ || pass_targets_ != 1 || bb_w_ <= 0 || bb_h_ <= 0)
++      return false;
++    const Rect clip = Clip(r, bb_w_, bb_h_);
++    if (clip.right <= clip.left || clip.bottom <= clip.top) return true;
++    const PipelineKey k = BaseKey(SDL_GPU_PRIMITIVETYPE_TRIANGLELIST);
++    struct V { float x, y, z, rhw; uint32_t color; };
++    const float x0 = float(clip.left) - 0.5f, y0 = float(clip.top) - 0.5f;
++    const float x1 = float(clip.right) - 0.5f, y1 = float(clip.bottom) - 0.5f;
++    const V q[6] = {{x0,y0,0,1,color},{x1,y0,0,1,color},{x0,y1,0,1,color},
++                    {x1,y0,0,1,color},{x1,y1,0,1,color},{x0,y1,0,1,color}};
++    Cmd c = InternalCmd(k, 0x004 | 0x040, false);
++    c.scissor = {clip.left, clip.top, clip.right-clip.left, clip.bottom-clip.top};
++    AddVertices(c, q, 6, sizeof(V));
++    cmds_.push_back(c);
++    return true;
+   }
+ 
+   // ---- 2D

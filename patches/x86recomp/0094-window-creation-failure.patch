@@ -1,0 +1,20 @@
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -1776,7 +1776,16 @@
+     win.sdl = SDL_CreateWindow(AnsiToUtf8(win.title).c_str(), pw, ph,
+                                SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY |
+                                    GfxWindowFlags());
+-    if (!win.sdl) FatalF("SDL_CreateWindow: %s", SDL_GetError());
++    if (!win.sdl) {
++      // Win32 reports allocation/resource failure to the caller. In particular,
++      // iOS has one host window per display: a guest's optional movie backdrop
++      // cannot allocate another. Do not publish a half-created HWND, alias the
++      // main SDL window, or terminate a caller that handles a NULL result.
++      WarnF("CreateWindowExA(%s): SDL_CreateWindow failed: %s\n",
++            cls.c_str(), SDL_GetError());
++      SetLastError(kErrorNotEnoughMemory);
++      return 0;
++    }
+   }
+   uint32_t hwnd = win.hwnd;
+   {

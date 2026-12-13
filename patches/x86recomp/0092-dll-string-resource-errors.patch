@@ -1,0 +1,127 @@
+diff --git a/src/runtime/hle/kernel32_misc.cpp b/src/runtime/hle/kernel32_misc.cpp
+--- a/src/runtime/hle/kernel32_misc.cpp
++++ b/src/runtime/hle/kernel32_misc.cpp
+@@ -8,6 +8,7 @@
+ #include <string>
+ 
+ #include "runtime/hle/hle.h"
++#include "runtime/hle/guest_locale.h"
+ #include "runtime/hle/kernel32_state.h"
+ #include "runtime/hle/win32.h"
+ #include "runtime/log.h"
+@@ -99,6 +100,104 @@
+ 
+ HLE("kernel32.dll", LockResource, 1) { return Arg(c, 0); }
+ 
++// ---- string resources -------------------------------------------------------------
++// LoadString is used by DLL error reporters, including before a window exists.
++// HINSTANCE selects that mapped PE, not necessarily the main executable.
++// Directory offsets are relative to .rsrc, while data RVAs are image-relative.
++struct StringResourceTree {
++  uint32_t base, size;
++
++  bool Contains(uint32_t offset, uint32_t bytes) const {
++    return offset <= size && bytes <= size - offset;
++  }
++
++  bool Entry(uint32_t dir, uint32_t id, uint32_t* result, bool first = false) const {
++    if (!Contains(dir, 16)) return false;
++    uint32_t count = uint32_t(Rd16(base + dir + 12)) + Rd16(base + dir + 14);
++    if (count > (size - dir - 16) / 8) return false;
++    for (uint32_t i = 0; i < count; ++i) {
++      uint32_t e = base + dir + 16 + 8 * i;
++      uint32_t key = Rd32(e);
++      if (!(key & 0x80000000) && (first || key == id)) {
++        *result = Rd32(e + 4);
++        return true;
++      }
++    }
++    return false;
++  }
++};
++
++bool ResourceString(uint32_t module, uint32_t id, uint32_t* text, uint32_t* length) {
++  const PeImage* image = module ? ImageAt(module) : &g_proc->img;
++  if (!image || (module && module != image->image_base)) return false;
++  for (const auto& section : image->sections) {
++    if (section.name != ".rsrc") continue;
++    uint32_t rva = section.va - image->image_base;
++    if (rva >= image->image_size) return false;
++    StringResourceTree tree{section.va, std::min(section.vsize, image->image_size - rva)};
++    uint32_t type, block, data;
++    if (!tree.Entry(0, 6, &type) || !(type & 0x80000000)) return false; // RT_STRING
++    if (!tree.Entry(type & 0x7fffffff, ((id & 0xffff) >> 4) + 1, &block) ||
++        !(block & 0x80000000)) return false;
++    uint32_t languages = block & 0x7fffffff;
++    // Prefer neutral, then the modeled guest UI language, then an available one.
++    if (!tree.Entry(languages, 0, &data) &&
++        !tree.Entry(languages, GuestLangId(), &data) &&
++        !tree.Entry(languages, 0, &data, true)) return false;
++    if ((data & 0x80000000) || !tree.Contains(data, 16)) return false;
++    uint32_t start = Rd32(tree.base + data), bytes = Rd32(tree.base + data + 4);
++    if (start > image->image_size || bytes > image->image_size - start) return false;
++    uint32_t p = image->image_base + start;
++    // RT_STRING blocks contain 16 counted, non-NUL-terminated UTF-16 strings.
++    for (uint32_t i = 0; i <= (id & 15); ++i) {
++      if (bytes < 2) return false;
++      uint32_t count = Rd16(p);
++      p += 2; bytes -= 2;
++      if (count > bytes / 2) return false;
++      if (i == (id & 15)) { *text = p; *length = count; return true; }
++      p += count * 2; bytes -= count * 2;
++    }
++    return false;
++  }
++  return false;
++}
++
++HLE("user32.dll", LoadStringA, 4) {
++  uint32_t buffer = Arg(c, 2);
++  int32_t capacity = int32_t(Arg(c, 3));
++  // The ANSI API has no zero-capacity pointer-return mode (unlike LoadStringW).
++  if (capacity == 0) return 0xffffffffu;
++  if (capacity < 0 || !buffer) return 0;
++  uint32_t text, length;
++  if (!ResourceString(Arg(c, 0), Arg(c, 1), &text, &length)) {
++    PutStr(buffer, "");
++    SetLastError(kErrorResourceNameNotFound);
++    return 0;
++  }
++  std::string out;
++  if (!GuestConvert(reinterpret_cast<const char*>(GPtr(text)), length * 2,
++                    "UTF-16LE", GuestEncoding(0), false, out)) {
++    PutStr(buffer, "");
++    SetLastError(1113); // ERROR_NO_UNICODE_TRANSLATION
++    return 0;
++  }
++  uint32_t count = std::min(uint32_t(out.size()), uint32_t(capacity - 1));
++  // CP936 must not leave half of a double-byte character at the buffer edge.
++  if (GuestAcp() == 936) {
++    uint32_t complete = 0;
++    while (complete < count) {
++      uint8_t lead = uint8_t(out[complete]);
++      uint32_t width = lead >= 0x81 && lead <= 0xfe ? 2 : 1;
++      if (width > count - complete) break;
++      complete += width;
++    }
++    count = complete;
++  }
++  out.resize(count);
++  PutStr(buffer, out);
++  return count;
++}
++
+ // Enumeration callbacks get either an integer id or a guest string.
+ uint32_t KeyArg(const std::string& key, uint32_t* tmp) {
+   if (key[0] == '#') return uint32_t(std::stoul(key.substr(1)));
+@@ -261,7 +360,9 @@
+ HLE("kernel32.dll", FormatMessageA, 7) {
+   uint32_t flags = Arg(c, 0), id = Arg(c, 2), buf = Arg(c, 4), cap = Arg(c, 5);
+   if (!(flags & 0x1000)) {  // only FORMAT_MESSAGE_FROM_SYSTEM
+-    WarnF("FormatMessageA(flags %X): only FROM_SYSTEM is supported\n", flags);
++    WarnF("FormatMessageA(flags %X, source %08X, message %08X): "
++          "only FROM_SYSTEM is supported; returning failure for caller fallback\n",
++          flags, Arg(c, 1), id);
+     return 0;
+   }
+   std::string s = "Error " + std::to_string(id) + ".\r\n";

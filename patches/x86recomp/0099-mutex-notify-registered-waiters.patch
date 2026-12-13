@@ -1,0 +1,33 @@
+--- a/src/runtime/hle/kernel32_sync.cpp
++++ b/src/runtime/hle/kernel32_sync.cpp
+@@ -87,6 +87,11 @@
+     owner = tid;
+     count++;
+   }
++  void Waiting(uint32_t, bool on) override {
++    if (on) ++waiters;
++    else --waiters;
++  }
++  uint64_t waiters = 0;  // under g_wait_mu
+   uint32_t owner = 0;
+   uint32_t count = 0;
+ };
+@@ -314,11 +319,15 @@
+   GuestSyncPoint sync;
+   auto m = std::dynamic_pointer_cast<MutexObject>(GetHandle(Arg(c, 0)));
+   if (!m) return 0;
++  bool notify = false;
+   {
+     std::lock_guard<std::mutex> l(g_wait_mu);
+     if (m->owner != CurrentThread()->tid) return 0;
+-    if (--m->count == 0) m->owner = 0;
+-  }
+-  SignalChanged();
++    if (--m->count == 0) {
++      m->owner = 0;
++      notify = m->waiters != 0;
++    }
++  }
++  if (notify) SignalChanged();
+   return 1;
+ }

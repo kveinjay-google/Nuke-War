@@ -1,0 +1,33 @@
+diff --git a/src/runtime/gfx/gpu_device.cpp b/src/runtime/gfx/gpu_device.cpp
+--- a/src/runtime/gfx/gpu_device.cpp
++++ b/src/runtime/gfx/gpu_device.cpp
+@@ -582,7 +582,8 @@
+       QueueUpload(t.tex, level, c.left, c.top, w, h, s, pitch, rows, row, false, true, layer);
+       return;
+     }
+-    if (IsFloat(t.fmt)) {  // same layout as the GPU format
++    // On little-endian hosts A8R8G8B8 is already in the GPU's BGRA byte order.
++    if (t.fmt == Format::A8R8G8B8 || IsFloat(t.fmt)) {
+       QueueUpload(t.tex, level, c.left, c.top, w, h, s, pitch, uint32_t(h),
+                   RowPitch(t.fmt, uint32_t(w)), false, false, layer);
+       return;
+@@ -1643,10 +1644,15 @@
+                    uint32_t src_pitch, uint32_t rows, uint32_t row_bytes, bool cycle = false,
+                    bool compressed = false, int layer = 0) {
+     size_t off = (upload_bytes_.size() + 15) & ~size_t(15);
+-    upload_bytes_.resize(off + size_t(rows) * row_bytes);
+-    for (uint32_t r = 0; r < rows; r++)
+-      std::memcpy(upload_bytes_.data() + off + size_t(r) * row_bytes,
+-                  static_cast<const uint8_t*>(src) + size_t(r) * src_pitch, row_bytes);
++    size_t bytes = size_t(rows) * row_bytes;
++    upload_bytes_.resize(off + bytes);
++    if (src_pitch == row_bytes) {
++      std::memcpy(upload_bytes_.data() + off, src, bytes);
++    } else {
++      for (uint32_t r = 0; r < rows; r++)
++        std::memcpy(upload_bytes_.data() + off + size_t(r) * row_bytes,
++                    static_cast<const uint8_t*>(src) + size_t(r) * src_pitch, row_bytes);
++    }
+     Upload u{tex, layer, level, uint32_t(x), uint32_t(y), uint32_t(w), uint32_t(h),
+              uint32_t(off), uint32_t(w), uint32_t(h), cycle};
+     if (compressed) {

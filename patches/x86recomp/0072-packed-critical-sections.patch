@@ -1,0 +1,81 @@
+--- a/src/runtime/hle/kernel32.cpp
++++ b/src/runtime/hle/kernel32.cpp
+@@ -832,3 +832,54 @@
++// x86 games may embed this structure in packed objects (TFT uses +0x2C2).
++// ARM exclusive/acquire atomics require naturally aligned guest fields on
++// older devices. Never issue them for a packed CS. The per-address semaphore
++// mutex serializes *all* field access on this path; Rd32/Wr32 use memcpy.
++// Preflight/guest SEH must run before acquiring this host mutex. Concurrent
++// guest VirtualProtect/Delete on an in-use section remains invalid usage.
++uint32_t EnterPackedCriticalSection(uint32_t cs, uint32_t tid, bool try_only) {
++  GuestSyncPoint sync;
++  auto s = CsSemaphoreFor(cs);
++  std::unique_lock<std::mutex> l(s->m);
++  const uint32_t old_lock = Rd32(cs + 4);
++  const bool recursive = Rd32(cs + 12) == tid;
++  if (try_only && old_lock != 0xFFFFFFFFu && !recursive) return 0;
++  Wr32(cs + 4, old_lock + 1);
++  if (recursive) {
++    Wr32(cs + 8, Rd32(cs + 8) + 1);
++    return 1;
++  }
++  if (old_lock != 0xFFFFFFFFu) {
++    s->cv.wait(l, [&] { return s->count > 0; });
++    --s->count;
++  }
++  Wr32(cs + 12, tid);
++  Wr32(cs + 8, 1);
++  return 1;
++}
++
++void LeavePackedCriticalSection(uint32_t cs, uint32_t tid) {
++  GuestSyncPoint sync;
++  auto s = CsSemaphoreFor(cs);
++  std::unique_lock<std::mutex> l(s->m);
++  if (Rd32(cs + 12) != tid) {
++    static std::atomic<bool> warned{false};
++    if (!warned.exchange(true))
++      WarnF("LeaveCriticalSection(%08X) by a thread that does not own it; "
++            "ignored\n", cs);
++    return;
++  }
++  const uint32_t recursion = Rd32(cs + 8) - 1;
++  Wr32(cs + 8, recursion);
++  const uint32_t lock_count = Rd32(cs + 4) - 1;
++  Wr32(cs + 4, lock_count);
++  if (recursion) return;
++  Wr32(cs + 12, 0);
++  if (int32_t(lock_count) >= 0) {
++    ++s->count;
++    l.unlock();
++    s->cv.notify_one();
++  }
++}
++
+ HLE("kernel32.dll", InitializeCriticalSection, 1) {
+   const uint32_t cs = Arg(c, 0);
+   hle::EnsureCriticalSectionAccess(c, cs);
+@@ -855,6 +906,7 @@
+ HLE("kernel32.dll", EnterCriticalSection, 1) {
+   const uint32_t cs = Arg(c, 0), tid = CurrentThread()->tid;
+   hle::EnsureCriticalSectionAccess(c, cs);
++  if (cs & 3u) { EnterPackedCriticalSection(cs, tid, false); return 0; }
+   uint32_t* lock_count = CsField(cs, 4);
+   uint32_t* recursion = CsField(cs, 8);
+   uint32_t* owner = CsField(cs, 12);
+@@ -881,6 +933,7 @@
+ HLE("kernel32.dll", TryEnterCriticalSection, 1) {
+   const uint32_t cs = Arg(c, 0), tid = CurrentThread()->tid;
+   hle::EnsureCriticalSectionAccess(c, cs);
++  if (cs & 3u) return EnterPackedCriticalSection(cs, tid, true);
+   uint32_t* lock_count = CsField(cs, 4);
+   uint32_t* recursion = CsField(cs, 8);
+   uint32_t* owner = CsField(cs, 12);
+@@ -902,6 +955,7 @@
+ HLE("kernel32.dll", LeaveCriticalSection, 1) {
+   const uint32_t cs = Arg(c, 0);
+   hle::EnsureCriticalSectionAccess(c, cs);
++  if (cs & 3u) { LeavePackedCriticalSection(cs, CurrentThread()->tid); return 0; }
+   uint32_t* lock_count = CsField(cs, 4);
+   uint32_t* recursion = CsField(cs, 8);
+   uint32_t* owner = CsField(cs, 12);

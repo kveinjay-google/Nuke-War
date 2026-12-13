@@ -9,7 +9,7 @@ x86 = Path(os.environ.get('REFROZEN_X86RECOMP', root / 'tools/x86recomp'))
 out = root / 'build/ios-tests'
 out.mkdir(parents=True, exist_ok=True)
 binary = out / 'touch-pointer'
-subprocess.run(['xcrun', 'clang++', '-std=c++20', '-O2', '-flto',
+subprocess.run(['xcrun', 'clang++', '-std=c++20', '-O2', '-flto', '-Wl,-mllvm,-threads=1',
                 '-I', str(x86 / 'src'), str(root / 'tests/ios/test_touch_pointer.cpp'),
                 str(x86 / 'src/runtime/gfx/device.cpp'), '-o', str(binary)],
                check=True, timeout=120)

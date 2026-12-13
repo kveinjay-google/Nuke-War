@@ -11,34 +11,48 @@
   field.backgroundColor=[[self accent] colorWithAlphaComponent:.12];field.layer.borderColor=[self accent].CGColor;
   field.layer.borderWidth=1;field.layer.cornerRadius=6;field.textAlignment=NSTextAlignmentCenter;
   field.font=[UIFont monospacedDigitSystemFontOfSize:20 weight:UIFontWeightSemibold];field.accessibilityIdentifier=ident;
-  [self.panelScroll addSubview:field];return field;
+  [self addSettingView:field];return field;
 }
 - (CGFloat)buildCheats {
-  UILabel* help=[self label:[self cheatText:@"仅限离线单人 · 原版秘籍会影响当前对局，部分自定义地图可能限制效果。切换类再次点击可切换；不会跨地图自动启用。加速建造并非固定 1 秒，增加资源并非持续无限。" english:@"Offline single player only. Original cheats affect this match; custom maps may limit effects. Toggle again to switch. Nothing is automatically re-enabled in a new map. Fast building is not fixed one-second building; adding resources is not unlimited resources."] y:118 height:72];
-  help.frame=CGRectMake(4,118,770,72);help.font=[UIFont systemFontOfSize:15];
-  self.cheatStatus=[self label:@"" y:194 height:56];self.cheatStatus.frame=CGRectMake(4,194,770,56);self.cheatStatus.accessibilityIdentifier=@"rf.cheat.status";
-  UILabel* amount=[self label:[self cheatText:@"资源数量（1–1,000,000）" english:@"Resource amount (1–1,000,000)"] y:256 height:28];amount.frame=CGRectMake(4,256,370,28);
-  self.cheatAmount=[self cheatField:@"10000" ident:@"rf.cheat.amount" frame:CGRectMake(4,288,370,46)];
-  UILabel* time=[self label:[self cheatText:@"时间（0–24）" english:@"Time of day (0–24)"] y:256 height:28];time.frame=CGRectMake(404,256,370,28);
-  self.cheatHour=[self cheatField:@"12" ident:@"rf.cheat.hour" frame:CGRectMake(404,288,370,46)];
+  [self settingsSection:@"" full:YES columns:2];
   self.cheatButtons=[NSMutableArray array];
-  for(size_t i=0;i<19;i++){
+  auto addCheat=[&](size_t i){
     const auto& entry=cheatCatalogue[i];CGFloat y=350+(i/2)*62;
-    UIButton* button=[self settingButton:[self cheatText:@(entry.zh) english:@(entry.en)] y:y action:@selector(runCheat:)];
+    UIButton* button=[self cheatButton:[self cheatText:@(entry.zh) english:@(entry.en)] action:@selector(runCheat:)];
     button.frame=CGRectMake(4+(i%2)*400,y,370,52);button.tag=i;
     button.titleLabel.font=[UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];button.titleLabel.numberOfLines=2;
     button.accessibilityIdentifier=[@"rf.cheat." stringByAppendingString:@(entry.command)];[self.cheatButtons addObject:button];
-  }
+  };
+  for(auto i:cheatQuickActions)addCheat(i);
+  [self settingsSection:@"" full:YES columns:1];
+  UILabel* help=[self label:[self cheatText:@"仅限离线单人，切换类再次点击切换。无敌同时附带原版一击必杀；快速生产与建造共用一个开关，并非固定 1 秒。换地图不自动启用，部分地图可能限制效果。" english:@"Offline single player; tap toggles again to switch. Invincibility includes original one-hit kills. Production and construction share one switch, not a fixed one-second timer. Not re-enabled on new maps; some maps restrict effects."] y:118 height:72];
+  help.frame=CGRectMake(4,118,770,72);help.font=[UIFont systemFontOfSize:15];
+  self.cheatStatus=[self label:@"" y:194 height:56];self.cheatStatus.frame=CGRectMake(4,194,770,56);self.cheatStatus.accessibilityIdentifier=@"rf.cheat.status";
+  [self settingsSection:@"" full:NO columns:1];
+  UILabel* amount=[self label:[self cheatText:@"资源数量（1–1,000,000）" english:@"Resource amount (1–1,000,000)"] y:256 height:28];amount.frame=CGRectMake(4,256,370,28);
+  self.cheatAmount=[self cheatField:@"10000" ident:@"rf.cheat.amount" frame:CGRectMake(4,288,370,46)];
+  [self settingsSection:@"" full:NO columns:1];
+  UILabel* time=[self label:[self cheatText:@"时间（0–24）" english:@"Time of day (0–24)"] y:256 height:28];time.frame=CGRectMake(404,256,370,28);
+  self.cheatHour=[self cheatField:@"12" ident:@"rf.cheat.hour" frame:CGRectMake(404,288,370,46)];
+  [self settingsSection:@"" full:YES columns:2];
+  for(size_t i=0;i<19;i++)if(!isQuickCheat(i))addCheat(i);
+  [self settingsSection:@"" full:YES columns:1];
   UILabel* danger=[self label:[self cheatText:@"改变对局结果与战役 · 点击后需确认" english:@"Match results & campaign · Confirmation required"] y:990 height:32];danger.frame=CGRectMake(4,990,770,32);
   self.cheatRace=[[UISegmentedControl alloc]initWithItems:@[[self cheatText:@"人类" english:@"Human"],[self cheatText:@"兽人" english:@"Orc"],[self cheatText:@"亡灵" english:@"Undead"],[self cheatText:@"暗夜" english:@"Night Elf"]]];
-  self.cheatRace.frame=CGRectMake(4,1030,570,44);self.cheatRace.selectedSegmentIndex=0;self.cheatRace.selectedSegmentTintColor=[self accent];self.cheatRace.accessibilityIdentifier=@"rf.cheat.campaignRace";[self.panelScroll addSubview:self.cheatRace];
+  self.cheatRace.frame=CGRectMake(4,1030,570,44);self.cheatRace.selectedSegmentIndex=0;self.cheatRace.selectedSegmentTintColor=[self accent];self.cheatRace.accessibilityIdentifier=@"rf.cheat.campaignRace";[self addSettingView:self.cheatRace];
+  [self label:[self cheatText:@"战役章节（1–12，需本版支持）" english:@"Campaign chapter (1–12, version-dependent)"] y:0 height:28];
   self.cheatChapter=[self cheatField:@"1" ident:@"rf.cheat.chapter" frame:CGRectMake(594,1030,180,44)];self.cheatChapter.accessibilityLabel=[self cheatText:@"战役章节（1–12，需本版支持）" english:@"Campaign chapter (1–12, version-dependent)"];
   for(size_t i=19;i<cheatCatalogue.size();i++){
-    const auto& entry=cheatCatalogue[i];UIButton* button=[self settingButton:[self cheatText:@(entry.zh) english:@(entry.en)] y:1090+(i-19)*62 action:@selector(runCheat:)];
+    const auto& entry=cheatCatalogue[i];UIButton* button=[self cheatButton:[self cheatText:@(entry.zh) english:@(entry.en)] action:@selector(runCheat:)];
     button.frame=CGRectMake(4,1090+(i-19)*62,770,52);button.tag=i;button.layer.borderColor=[UIColor colorWithRed:.8 green:.3 blue:.2 alpha:1].CGColor;
     button.accessibilityIdentifier=[@"rf.cheat." stringByAppendingString:@(entry.command)];[self.cheatButtons addObject:button];
   }
   [self updateCheatStatus];return 1290;
+}
+- (UIButton*)cheatButton:(NSString*)title action:(SEL)action {
+  RFCheatActionButton* button=[[RFCheatActionButton alloc]initWithFrame:CGRectMake(4,0,370,52)];
+  button.tintColor=RFSettingsColor([self race],4);[button setTitle:title forState:UIControlStateNormal];
+  [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];[self addSettingView:button];return button;
 }
 - (void)updateCheatStatus {
   if(!self.panel||self.settingsPage!=3)return;
@@ -59,6 +73,7 @@
       default:break;
     }
   }
+  if(![self.cheatStatus.text isEqual:status]){self.settingsLayoutSize=CGSizeZero;[self setNeedsLayout];}
   self.cheatStatus.text=status;self.cheatStatus.accessibilityValue=status;
   BOOL enabled=snapshot.availability==CheatAvailability::Ready&&snapshot.result!=CheatResult::Pending;
   for(UIButton* button in self.cheatButtons){button.enabled=enabled;button.alpha=enabled?1:.4;}

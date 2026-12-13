@@ -4,7 +4,7 @@
 #include <mutex>
 namespace recomp {struct Ctx;}
 namespace refrozen::ios::portraits {
-void apply(recomp::Ctx&);
+void apply(recomp::Ctx&,int width=0,int height=0);
 using popup::Point;using popup::Rect;
 constexpr unsigned count=8,worker=7;
 struct Frame {uint32_t object=0;Rect rect{};};
@@ -51,7 +51,7 @@ inline void setTarget(unsigned slot,std::optional<Point> p){
 }
 inline auto savedTargets(){std::lock_guard lock(mutex);return targets;}
 inline std::optional<unsigned> hit(const Snapshot& s,Point p){
- for(unsigned i=0;i<count;++i)if(s.frames[i].object&&contains(s.frames[i].rect,p))return i;
+ for(unsigned i=0;i<count;++i)if(s.frames[i].object&&portraits::contains(s.frames[i].rect,p))return i;
  return {};
 }
 inline Point clampCenter(Point p,Rect frame,Rect safe){

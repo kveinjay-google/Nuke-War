@@ -1,0 +1,20 @@
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -1589,6 +1589,17 @@
+   CallGuest(c,proc,{hwnd,downMessage,MouseKeys(),lp});
+   SetKey(key,false);
+   CallGuest(c,proc,{hwnd,downMessage+1,MouseKeys(),lp});
++  // The guest tracks hover separately from GetCursorPos. Move it back
++  // after the synthetic click so the HUD cannot keep a command tooltip.
++  if(g_mouse_x==ox+x&&g_mouse_y==oy+y&&restore.x==ox+x&&restore.y==oy+y)return;
++  {
++    std::lock_guard<std::recursive_mutex> lock(g_mu);
++    Window* w=Win(hwnd);
++    if(!w||w->destroyed||w->tid!=CurrentThread()->tid||w->wndproc!=proc)return;
++  }
++  g_mouse_x=restore.x;
++  g_mouse_y=restore.y;
++  CallGuest(c,proc,{hwnd,WM_MOUSEMOVE,MouseKeys(),MkLparam(restore.x-ox,restore.y-oy)});
+ }
+ 
+ namespace {

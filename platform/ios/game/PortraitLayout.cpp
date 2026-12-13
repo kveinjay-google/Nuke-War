@@ -9,14 +9,25 @@
 namespace refrozen::ios::portraits {
 namespace {
 bool read(uint32_t p,uint32_t& v){char expression[32];std::snprintf(expression,sizeof(expression),"[0x%x]",p);return recomp::g_proc&&recomp::EvalGuestExpr(expression,&v);}
-struct Original {uint32_t object=0;Point center{};bool moved=false;};
+struct Original {
+ uint32_t object=0;
+ Point center{};
+ bool moved=false;
+ float width=0,lastWidth=0;
+};
+struct RestoreContext {
+ recomp::Ctx& context;
+ recomp::Ctx saved;
+ ~RestoreContext(){context=saved;}
+};
 std::array<Original,count> originals;
 uint32_t session=0;
 }
 // Guest graphics owner only. UIKit publishes targets and never accesses guest
 // pointers. Use the original layout API so drawing, health bars and hit testing
 // share the same native rectangle; no framebuffer surrogate is involved.
-void apply(recomp::Ctx& c){
+void apply(recomp::Ctx& c,int width,int height){
+ const double horizontalScale=width>0&&height>0?4.*height/(3.*width):1.;
  auto state=sample(read,now());
  if(session!=state.ui){originals={};session=state.ui;}
  if(!state.ui)return;
@@ -39,17 +50,35 @@ void apply(recomp::Ctx& c){
   const auto frame=state.frames[i];if(!frame.object)continue;
   auto& original=originals[i];
   if(original.object!=frame.object)original={frame.object,center(frame.rect),false};
+  // SetWidth updates the native layout, so the portrait, its children and
+  // the normal button hit test share the resolved rectangle.
+  if(width>0&&height>0){
+   uint32_t bits=0;
+   if(read(frame.object+0x58,bits)){
+    const float authored=std::bit_cast<float>(bits);
+    if(std::isfinite(authored)&&authored>0&&authored<=.2f){
+     if(authored!=original.lastWidth)original.width=authored;
+     const float adjusted=float(original.width*horizontalScale);
+     if(adjusted!=authored){
+      RestoreContext restore{c,c};
+      c.ecx=frame.object;
+      recomp::CallGuest(c,0x6F605D90,{std::bit_cast<uint32_t>(adjusted)});
+     }
+     original.lastWidth=adjusted;
+    }
+   }
+  }
   if(!desired[i]&&!original.moved)continue;
   // Revalidate persisted centers against this device's current native size.
   // A layout saved on a wider display cannot strand the hit area offscreen.
   const auto layout=hud::current();
   auto placement=placeCenter(desired[i].value_or(original.center),frame.rect,
-   {.01,.065,.99,std::clamp(hud::consoleTop.load(),.5,.95)},layout.active?layout.mapDestination:Rect{});
+   {.01,.065,.99,std::clamp(hud::consoleTop.load(),.5,.95)},layout.sidebar?layout.sidebarBounds:layout.active?layout.mapDestination:Rect{});
   if(!placement)continue;
   const auto target=*placement;
   const auto actual=center(frame.rect);
   if(std::abs(actual.x-target.x)<.0001&&std::abs(actual.y-target.y)<.0001){original.moved=bool(desired[i]);continue;}
-  struct Restore {recomp::Ctx& c;recomp::Ctx saved;~Restore(){c=saved;}} restore{c,c};
+  RestoreContext restore{c,c};
   c.ecx=frame.object;recomp::CallGuest(c,0x6F606160,{});
   c.ecx=frame.object;recomp::CallGuest(c,0x6F606770,{4,state.ui+0xb4,0,
    std::bit_cast<uint32_t>(float(target.x*.8)),std::bit_cast<uint32_t>(float(-target.y*.6)),1});

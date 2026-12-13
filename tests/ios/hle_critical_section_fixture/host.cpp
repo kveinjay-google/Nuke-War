@@ -2,6 +2,9 @@
 #include "runtime/hle/hle.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -85,19 +88,59 @@ static uint32_t Finish(recomp::Ctx& c) {
   if (!ok) std::abort();
   return 0;
 }
+static std::atomic<unsigned> ready{0};
+static unsigned stages = 0;
+static uint32_t WorkerReady(recomp::Ctx&) { ready.fetch_add(1); return 0; }
+static uint32_t AwaitWorkers(recomp::Ctx&) {
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (ready.load() != 3 && std::chrono::steady_clock::now() < end)
+    std::this_thread::yield();
+  if (ready.load() != 3) std::abort();
+  return 0;
+}
+static uint32_t ThreadCheck(recomp::Ctx& c) {
+  const unsigned stage = recomp::hle::Arg(c, 0);
+  bool ok = stage == ++stages && recomp::Rd32(cs - 4) == 0xA1B2C3D4 &&
+    recomp::Rd32(cs + 24) == 0x5A6B7C8D && recomp::Rd32(cs) == 0 &&
+    recomp::Rd32(cs + 16) == 0;
+  if (stage <= 2) {
+    ok = ok && recomp::Rd32(cs + 4) == 1 && recomp::Rd32(cs + 8) == 2 &&
+      recomp::Rd32(cs + 12) == recomp::CurrentThread()->tid;
+    if (stage == 2) ok = ok && recomp::Rd32(0x402F60) == 0 && recomp::Rd32(0x402F64) == 0;
+  } else {
+    ok = ok && recomp::Rd32(cs + 4) == 0xFFFFFFFF && recomp::Rd32(cs + 8) == 0 &&
+      recomp::Rd32(cs + 12) == 0 && recomp::Rd32(0x402F70) == 3000 &&
+      recomp::Rd32(0x402F6C) == 0 && ready.load() == 3;
+    for (unsigned i = 0; i < 3; ++i) ok = ok && recomp::Rd32(0x402F90 + i * 4) == 0;
+    if (stage == 4) ok = ok && recomp::Rd32(0x402F68) == 1;
+  }
+  ok = ok && recomp::Rd32(cs + 20) == (stage == 4 ? 0u : 0x1234u);
+  std::fprintf(stderr, "PACKED_CS_THREAD_%s stage=%u counter=%u lock=%08X rc=%u\n",
+    ok ? "PASS" : "FAIL", stage, recomp::Rd32(0x402F70), recomp::Rd32(cs + 4), recomp::Rd32(cs + 8));
+  if (!ok) std::abort();
+  if (stage == 4) std::fprintf(stderr, "HLE_CS PASS contention, recursion, TryEnter, nonowner, delete/reinit\n");
+  return 0;
+}
 static recomp::hle::Registrar a("cstest.dll", "Mode", 0, Mode),
  b("cstest.dll", "Operation", 0, Operation), c("cstest.dll", "Address", 0, Address),
  d("cstest.dll", "BadPage", 0, BadPage), e("cstest.dll", "Snapshot", 0, Snapshot),
  f("cstest.dll", "Inspect", 0, Inspect), g("cstest.dll", "RestoreFixturePage", 0, RestoreFixturePage),
- h("cstest.dll", "Finish", 1, Finish);
+ h("cstest.dll", "Finish", 1, Finish),
+ i("cstest.dll", "WorkerReady", 0, WorkerReady), j("cstest.dll", "AwaitWorkers", 0, AwaitWorkers),
+ k("cstest.dll", "ThreadCheck", 1, ThreadCheck);
 int main(int argc, char** argv) {
   if (argc != 5) return 2;
   mode = std::atoi(argv[2]); operation = std::atoi(argv[3]); layout = std::atoi(argv[4]);
-  if (mode < 0 || operation < 0 || operation > 7 || layout < 0 || layout > 4) return 2;
+  if (mode < 0 || operation < 0 || operation > 8 || layout < 0 || layout > 9) return 2;
   uint32_t boundary = (layout == 2 || layout == 4) ? uint32_t(sysconf(_SC_PAGESIZE)) : 0x1000;
   cs = 0x20000000 + (layout ? boundary - 8 : 0x100);
+  // Packed game object: field +0x2C2, observed CS address ends in 0x352.
+  if (layout >= 5 && layout <= 7) cs = 0x20000350 + (layout - 4);
+  if (layout == 8) cs = 0x20000FFA;
+  if (layout == 9) cs = 0x20000000 + uint32_t(sysconf(_SC_PAGESIZE)) - 6;
   // Layouts 3/4 protect the first page of the same crossing used by 1/2.
-  bad_page = (layout == 1 || layout == 2) ? 0x20000000 + boundary : (cs & ~0xFFFu);
+  bad_page = (layout == 1 || layout == 2) ? 0x20000000 + boundary :
+             (layout >= 8 ? (cs & ~0xFFFu) + 0x1000 : (cs & ~0xFFFu));
   std::fprintf(stderr, "HLE_CS_START mode=%d op=%d layout=%d cs=%08X bad_page=%08X\n",
                mode, operation, layout, cs, bad_page);
   recomp::GameConfig cfg; cfg.id = "hlecsfixture"; cfg.guest_dir = "C:\\T"; cfg.exe_name = "t.exe";

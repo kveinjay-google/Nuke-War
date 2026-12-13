@@ -1,0 +1,226 @@
+--- a/src/runtime/gfx/gpu_device.cpp
++++ b/src/runtime/gfx/gpu_device.cpp
+@@ -25,6 +25,7 @@
+ #include <array>
+ #include <cmath>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <deque>
+ #include <map>
+@@ -35,6 +36,7 @@
+ #include <vector>
+ 
+ #include "runtime/gfx/device.h"
++#include "runtime/gfx/workload_sdl.h"
+ #include "runtime/gfx/bc_decode.h"
+ #include "runtime/gfx/shader_compile.h"
+ #include "runtime/log.h"
+@@ -342,9 +344,12 @@
+   bool operator<(const SamplerKey& o) const { return std::memcmp(this, &o, sizeof *this) < 0; }
+ };
+ 
+-class GpuDevice final : public Device {
++class GpuDevice final : public Device, private WorkloadApi {
+  public:
+-  explicit GpuDevice(SDL_Window* w) : window_(w) {}
++  explicit GpuDevice(SDL_Window* w) : WorkloadApi([] {
++    const char* flag = std::getenv("REFROZEN_GPU_PERF");
++    return flag && std::strcmp(flag, "1") == 0;
++  }()), window_(w) {}
+ 
+   bool Init() {
+ #if defined(__APPLE__)
+@@ -359,6 +364,7 @@
+ #ifdef __ANDROID__
+     bool fragment_clip = false;
+ #endif
++    SDL_SetHint("NUKEWAR_METAL_TIMING", workload_.enabled() ? "1" : "0");
+     dev_ = SDL_CreateGPUDevice(format, false, nullptr);
+ #ifdef __ANDROID__
+     if (!dev_) {
+@@ -378,6 +384,7 @@
+       WarnF("gfx: SDL_CreateGPUDevice: %s\n", SDL_GetError());
+       return false;
+     }
++    perfDevice_ = dev_;
+     if (!SDL_ClaimWindowForGPUDevice(dev_, window_)) {
+       WarnF("gfx: SDL_ClaimWindowForGPUDevice: %s\n", SDL_GetError());
+       return false;
+@@ -910,6 +917,7 @@
+     SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(dev_);
+     Show(cmd);
+     Submit(cmd);
++    ReportWorkload();
+   }
+ 
+   // ---- fixed-function state
+@@ -1487,6 +1495,7 @@
+     SDL_EndGPUCopyPass(cp);
+     Show(cmd);
+     Submit(cmd);
++    ReportWorkload();
+   }
+ 
+  private:
+@@ -1838,6 +1847,9 @@
+     size_t vbytes = verts_.size(), ibytes = indices_.size() * 4;
+     size_t ubytes = (upload_bytes_.size() + 15) & ~size_t(15);
+     size_t total = ubytes + vbytes + ibytes;
++    workload_.Add(C::UploadBytes, upload_bytes_.size());
++    workload_.Add(C::VertexBytes, vbytes);
++    workload_.Add(C::IndexBytes, ibytes);
+     if (total) {
+       if (!upload_tb_ || upload_tb_cap_ < total) {
+         if (upload_tb_) SDL_ReleaseGPUTransferBuffer(dev_, upload_tb_);
+@@ -2750,6 +2762,22 @@
+ 
+   // ---- members
+ 
++  void ReportWorkload() {
++    if (!workload_.enabled()) return;
++    if (auto w = workload_.Frame(SDL_GetTicksNS())) {
++      static constexpr const char* names[] = {"draw", "render_pass", "copy_pass", "submit", "blit",
++        "texture_create", "texture_destroy", "upload_bytes", "vertex_bytes", "index_bytes",
++        "readback_bytes", "fence_wait_api_ns", "pipeline_miss"};
++      static_assert(std::size(names) == size_t(C::Count));
++      std::fprintf(stderr, "gpu-workload: owner_frame=%llu-%llu start_ns=%llu end_ns=%llu size=%dx%d",
++        (unsigned long long)w->firstFrame, (unsigned long long)w->lastFrame,
++        (unsigned long long)w->start, (unsigned long long)w->end, bb_w_, bb_h_);
++      for (size_t i = 0; i < w->values.size(); ++i)
++        std::fprintf(stderr, " %s=%llu", names[i], (unsigned long long)w->values[i]);
++      std::fputc('\n', stderr);
++    }
++  }
++
+   std::recursive_mutex mu_;
+   SDL_Window* window_;
+   SDL_GPUDevice* dev_ = nullptr;
+--- /dev/null
++++ b/src/runtime/gfx/workload.h
+@@ -0,0 +1,48 @@
++#pragma once
++// Graphics-owner counters. Frame IDs identify game presentation calls, NOT
++// displayed frames. Disabled instances neither read a clock nor accumulate.
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <limits>
++#include <optional>
++
++namespace recomp::gfx {
++struct Workload {
++  enum class Counter : size_t {
++    Draw, RenderPass, CopyPass, Submit, Blit, TextureCreate, TextureDestroy,
++    UploadBytes, VertexBytes, IndexBytes, ReadbackBytes, FenceWaitNs,
++    PipelineMiss, Count
++  };
++  using Values = std::array<uint64_t, size_t(Counter::Count)>;
++  struct Window {
++    uint64_t firstFrame, lastFrame, start, end;
++    Values values;
++  };
++  explicit Workload(bool enabled) : enabled_(enabled) {}
++  bool enabled() const { return enabled_; }
++  uint64_t ownerFrame() const { return frame_ + 1; }
++  void Add(Counter counter, uint64_t amount = 1) {
++    if (!enabled_) return;
++    auto& value = values[size_t(counter)];
++    value += amount > std::numeric_limits<uint64_t>::max() - value
++        ? std::numeric_limits<uint64_t>::max() - value : amount;
++  }
++  std::optional<Window> Frame(uint64_t now) {
++    if (!enabled_ || (started_ && now < last_)) return {};
++    ++frame_;
++    last_ = now;
++    if (!started_) { started_ = true; start_ = now; }
++    if (now - start_ < 5000000000ull) return {};
++    Window out{firstFrame_, frame_, start_, now, values};
++    firstFrame_ = frame_ + 1;
++    start_ = now;
++    values = {};
++    return out;
++  }
++  Values values{};
++ private:
++  bool enabled_, started_ = false;
++  uint64_t frame_ = 0, firstFrame_ = 1, start_ = 0, last_ = 0;
++};
++} // namespace recomp::gfx
+--- /dev/null
++++ b/src/runtime/gfx/workload_sdl.h
+@@ -0,0 +1,74 @@
++#pragma once
++#include <SDL3/SDL.h>
++#include "runtime/gfx/workload.h"
++
++namespace recomp::gfx {
++// Deliberate SDL-name hooks: the derived device keeps the original call sites,
++// arguments, failure and synchronization semantics. No queries, clocks or
++// properties on the disabled path. The owner holds the device mutex.
++struct WorkloadApi {
++  explicit WorkloadApi(bool enabled) : workload_(enabled) {}
++  Workload workload_;
++  using C = Workload::Counter;
++  SDL_GPUTexture* SDL_CreateGPUTexture(SDL_GPUDevice* d, const SDL_GPUTextureCreateInfo* i) {
++    auto* t = ::SDL_CreateGPUTexture(d, i);
++    if (t) workload_.Add(C::TextureCreate);
++    return t;
++  }
++  void SDL_ReleaseGPUTexture(SDL_GPUDevice* d, SDL_GPUTexture* t) {
++    if (t) workload_.Add(C::TextureDestroy);
++    ::SDL_ReleaseGPUTexture(d, t);
++  }
++  SDL_GPUCopyPass* SDL_BeginGPUCopyPass(SDL_GPUCommandBuffer* c) {
++    auto* p = ::SDL_BeginGPUCopyPass(c);
++    if (p) workload_.Add(C::CopyPass);
++    return p;
++  }
++  SDL_GPURenderPass* SDL_BeginGPURenderPass(SDL_GPUCommandBuffer* c,
++      const SDL_GPUColorTargetInfo* i, Uint32 n, const SDL_GPUDepthStencilTargetInfo* ds) {
++    auto* p = ::SDL_BeginGPURenderPass(c, i, n, ds);
++    if (p) workload_.Add(C::RenderPass);
++    return p;
++  }
++  void SDL_DrawGPUPrimitives(SDL_GPURenderPass* p, Uint32 n, Uint32 instances, Uint32 first, Uint32 instance) {
++    ::SDL_DrawGPUPrimitives(p, n, instances, first, instance);
++    workload_.Add(C::Draw);
++  }
++  void SDL_DrawGPUIndexedPrimitives(SDL_GPURenderPass* p, Uint32 n, Uint32 instances,
++                                    Uint32 first, Sint32 base, Uint32 instance) {
++    ::SDL_DrawGPUIndexedPrimitives(p, n, instances, first, base, instance);
++    workload_.Add(C::Draw);
++  }
++  void SDL_BlitGPUTexture(SDL_GPUCommandBuffer* c, const SDL_GPUBlitInfo* i) {
++    ::SDL_BlitGPUTexture(c, i);
++    workload_.Add(C::Blit);
++  }
++  SDL_GPUGraphicsPipeline* SDL_CreateGPUGraphicsPipeline(SDL_GPUDevice* d, const SDL_GPUGraphicsPipelineCreateInfo* i) {
++    auto* p = ::SDL_CreateGPUGraphicsPipeline(d, i);
++    if (p) workload_.Add(C::PipelineMiss);
++    return p;
++  }
++  SDL_GPUFence* SDL_SubmitGPUCommandBufferAndAcquireFence(SDL_GPUCommandBuffer* c) {
++    if (workload_.enabled())
++      ::SDL_SetNumberProperty(::SDL_GetGPUDeviceProperties(perfDevice_), "nukewar.perf.owner_frame", Sint64(workload_.ownerFrame()));
++    auto* f = ::SDL_SubmitGPUCommandBufferAndAcquireFence(c);
++    if (f) workload_.Add(C::Submit);
++    return f;
++  }
++  bool SDL_WaitForGPUFences(SDL_GPUDevice* d, bool all, SDL_GPUFence* const* f, Uint32 n) {
++    const auto start = workload_.enabled() ? ::SDL_GetTicksNS() : 0;
++    const bool ok = ::SDL_WaitForGPUFences(d, all, f, n);
++    // This is wall time INSIDE the wait API, including SDL reclamation, not
++    // GPU execution time or proof the calling thread slept for this duration.
++    if (workload_.enabled()) workload_.Add(C::FenceWaitNs, ::SDL_GetTicksNS() - start);
++    return ok;
++  }
++  void SDL_DownloadFromGPUTexture(SDL_GPUCopyPass* p, const SDL_GPUTextureRegion* r,
++                                  const SDL_GPUTextureTransferInfo* i) {
++    ::SDL_DownloadFromGPUTexture(p, r, i);
++    // This backend only downloads BGRA8; the destination conversion is later.
++    workload_.Add(C::ReadbackBytes, uint64_t(r->w) * r->h * r->d * 4);
++  }
++  SDL_GPUDevice* perfDevice_ = nullptr;
++};
++} // namespace recomp::gfx

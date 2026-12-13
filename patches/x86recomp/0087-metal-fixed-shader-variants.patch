@@ -1,0 +1,99 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -334,6 +334,39 @@
+       endforeach()
+     endif()
+     target_sources(recomp_gfx PRIVATE "${_screen}")
++  endif()
++  if(APPLE)
++    # Keep the full shader for clip planes/multiple stages. Specializations
++    # retain the same uniform ABI and are selected only for equivalent states.
++    set(_variants Screen)
++    if(_stage STREQUAL "vert")
++      list(APPEND _variants Single Multi)
++    endif()
++    foreach(_variant IN LISTS _variants)
++      if(_variant STREQUAL "Screen")
++        set(_variant_file screen)
++        set(_defines -DFF_SCREEN)
++      else()
++        set(_variant_file ${_variant})
++        set(_defines -DFF_NO_CLIP)
++        if(_variant STREQUAL "Single")
++          list(APPEND _defines -DFF_SINGLE)
++        endif()
++      endif()
++      set(_stem "${_shader_dir}/ff_${_variant_file}_${_stage}")
++      add_custom_command(OUTPUT "${_stem}.h"
++        COMMAND "${CMAKE_COMMAND}" -E make_directory "${_shader_dir}"
++        COMMAND "${RECOMP_GLSLANG}" -V --quiet -Os -DMETAL ${_defines}
++                -o "${_stem}.spv" "${_src}"
++        COMMAND "${RECOMP_SPIRV_CROSS}" --msl --msl-version 20100 ${_msl_platform_args}
++                --msl-decoration-binding --msl-no-clip-distance-user-varying
++                "${_stem}.spv" --output "${_stem}.metal"
++        COMMAND "${CMAKE_COMMAND}" -DIN=${_stem}.metal -DOUT=${_stem}.h
++                -DNAME=${_shader_name_${_stage}}${_variant}
++                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_text.cmake"
++        DEPENDS "${_src}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_text.cmake" VERBATIM)
++      target_sources(recomp_gfx PRIVATE "${_stem}.h")
++    endforeach()
+   endif()
+   target_sources(recomp_gfx PRIVATE "${_out}")
+ endforeach()
+--- a/src/runtime/gfx/gpu_device.cpp
++++ b/src/runtime/gfx/gpu_device.cpp
+@@ -46,6 +46,8 @@
+ #ifdef __ANDROID__
+ #include "ff_fragment_clip_vert.h"
+ #include "ff_fragment_clip_frag.h"
++#endif
++#if defined(__ANDROID__) || defined(__APPLE__)
+ #include "ff_screen_vert.h"
+ #include "ff_Single_vert.h"
+ #include "ff_Multi_vert.h"
+@@ -410,23 +412,30 @@
+     fs_ = SDL_CreateGPUShader(dev_, &fs);
+     if (!vs_ || !fs_) FatalF("gfx: compiling the fixed-function shaders: %s", SDL_GetError());
+ 
++#if defined(__ANDROID__) || defined(__APPLE__)
+ #ifdef __ANDROID__
+     const char* gpu = SDL_GetStringProperty(SDL_GetGPUDeviceProperties(dev_), SDL_PROP_GPU_DEVICE_NAME_STRING, "");
+-    if (!fragment_clip && std::strstr(gpu, "Maleoon")) {
++    const bool specialize = !fragment_clip && std::strstr(gpu, "Maleoon");
++    constexpr size_t terminator = 0;  // SPIR-V bytes
++#else
++    const bool specialize = true;
++    constexpr size_t terminator = 1;  // embedded MSL text
++#endif
++    if (specialize) {
+       vs.code = reinterpret_cast<const Uint8*>(kFfVertScreen);
+-      vs.code_size = sizeof kFfVertScreen;
++      vs.code_size = sizeof kFfVertScreen - terminator;
+       fs.code = reinterpret_cast<const Uint8*>(kFfFragScreen);
+-      fs.code_size = sizeof kFfFragScreen;
++      fs.code_size = sizeof kFfFragScreen - terminator;
+       fs.num_samplers = 1;
+       screen_vs_ = SDL_CreateGPUShader(dev_, &vs);
+       screen_fs_ = SDL_CreateGPUShader(dev_, &fs);
+       vs.code = reinterpret_cast<const Uint8*>(kFfVertSingle);
+-      vs.code_size = sizeof kFfVertSingle;
++      vs.code_size = sizeof kFfVertSingle - terminator;
+       single_vs_ = SDL_CreateGPUShader(dev_, &vs);
+       vs.code = reinterpret_cast<const Uint8*>(kFfVertMulti);
+-      vs.code_size = sizeof kFfVertMulti;
++      vs.code_size = sizeof kFfVertMulti - terminator;
+       multi_vs_ = SDL_CreateGPUShader(dev_, &vs);
+-      std::fprintf(stderr, "gfx: Maleoon screen shader pair available=%d\n", screen_vs_ && screen_fs_);
++      std::fprintf(stderr, "gfx: fixed specialized shader pair available=%d\n", screen_vs_ && screen_fs_);
+     }
+ #endif
+     for (auto [d3d, sdl] : {std::pair{Format::DXT1, SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM},
+@@ -2323,7 +2332,7 @@
+     if (screen_vs_ || multi_vs_) {
+       int stages = 0;
+       while (stages < 8 && fu.color[stages][0] != 1) ++stages;
+-      std::fprintf(stderr, "gfx: Maleoon fixed variant=%s position=%d stages=%d clip=%x\n",
++      std::fprintf(stderr, "gfx: specialized fixed variant=%s position=%d stages=%d clip=%x\n",
+                    name, vu.mode[0], stages, static_cast<unsigned>(vu.mode4[2]));
+     }
+     SDL_GPUGraphicsPipeline* p = CreatePipeline(k, vertex, fragment, nullptr);

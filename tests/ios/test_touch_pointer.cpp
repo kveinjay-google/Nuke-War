@@ -34,5 +34,21 @@ int main() {
   Position(800,600,799,599,37,53,true,100,120,500,450,499,449,"clip exclusive right bottom");
   Position(800,600,400,300,37,53,true,100,120,500,450,437,353,"clip interior touch target");
   Position(800,600,799,599,0,0,true,50,60,50,60,50,60,"degenerate clip deterministic");
+  // iPad Air presets are smaller framebuffers presented into the same
+  // 1180x820 UIKit area. Coordinates must enter that framebuffer exactly once.
+  for(auto size:{std::pair{2360,1640},std::pair{1888,1312},std::pair{1416,984}}){
+    int x=0,y=0;
+    recomp::gfx::FramePoint(size.first,size.second,1180,820,590,410,&x,&y);
+    Expect(x==size.first/2&&y==size.second/2,"preset center uses actual framebuffer");
+    recomp::gfx::FramePoint(size.first,size.second,1180,820,295,205,&x,&y);
+    Expect(x==size.first/4&&y==size.second/4,"preset quarter target remains aligned");
+    recomp::gfx::FramePoint(size.first,size.second,1180,820,1180,820,&x,&y);
+    Expect(x==size.first-1&&y==size.second-1,"preset edge clamps in guest pixels");
+    auto r=recomp::gfx::FitRect(size.first,size.second,2360,1640);
+    Expect(r.left==0&&r.top==0&&r.right==2360&&r.bottom==1640,"preset fills native landscape");
+  }
+  int x=0,y=0;
+  recomp::gfx::FramePoint(2237,1032,932,430,466,215,&x,&y);
+  Expect(x==1118&&y==516,"rounded phone preset center stays aligned");
   std::puts("PASS touch absolute route/origin/Retina/black-bars/clip; physical mouse unchanged");
 }

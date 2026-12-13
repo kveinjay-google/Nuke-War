@@ -14,6 +14,7 @@ p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--runtime-dir', type=Path, default=ROOT / 'build/macos-fault-release/x86recomp')
 p.add_argument('--out', type=Path, default=ROOT / 'build/hle-critical-section-fixture')
 p.add_argument('--case', type=int, nargs=3, action='append', metavar=('OP', 'MODE', 'LAYOUT'))
+p.add_argument('--threaded', action='store_true')
 a = p.parse_args()
 out = a.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
@@ -29,9 +30,12 @@ before = {str(f): sha(f) for f in sorted(runtime.glob('librecomp_*.dylib'))}
 assert (runtime / 'librecomp_runtime.dylib').is_file()
 report = {'schema': 'refrozen.hle-critical-section-host.v1', 'passed': False,
           'whole_game_seh_accepted': False, 'runtime_before': before, 'cases': [],
-          'scope': 'aligned valid 24-byte CS, serialized VM; explicit synchronous write AV contract',
+          'scope': 'valid 24-byte CS including packed offsets and page crossings, serialized VM; synchronous write AV contract',
           'concurrent_vm_changes_accepted': False,
           'limits': {'seconds_per_phase': 90, 'threads': 64, 'compile_jobs': 1}}
+identity = runtime / 'build-identity.json'
+if identity.is_file():
+    report['runtime_variant'] = json.loads(identity.read_text())
 target = out / 'report.json'
 target.write_text(json.dumps(report, indent=2) + '\n')
 
@@ -45,7 +49,7 @@ def run(command, name):
     return r.returncode, (out / (name + '.log')).read_text()
 
 rc, log = run([sys.executable, '-I', ROOT / 'tests/ios/hle_critical_section_generate.py',
-               '--out', generated], 'generate')
+               '--out', generated, *(['--threaded'] if a.threaded else [])], 'generate')
 if rc:
     raise SystemExit('generation failed; see generate.log')
 assert 'unimplemented sites: 0,' in log
@@ -55,21 +59,28 @@ command = ['xcrun', 'clang++', '-std=c++20', '-O2', '-flto=thin', '-fnon-call-ex
            ROOT / 'tests/ios/hle_critical_section_fixture/host.cpp',
            *sorted((generated / 'lifted').glob('*.cpp')),
            ROOT / 'tools/x86recomp/src/runtime/lifted_table.cpp', '-L', runtime,
+           '-L', ROOT/'build/macos-fault-release/x86recomp',
            '-lrecomp_runtime', '-lrecomp_x87', '-lrecomp_image',
-           '-Wl,-rpath,' + str(runtime), '-o', out / 'host']
+           '-Wl,-rpath,' + str(runtime),
+           '-Wl,-rpath,' + str(ROOT/'build/macos-fault-release/x86recomp'), '-o', out / 'host']
 rc, _ = run(command, 'compile')
 if rc:
     raise SystemExit('compilation failed; see compile.log')
 report['fixture_sha256'] = sha(generated / 't.exe')
 report['host_sha256'] = sha(out / 'host')
 sources = [ROOT / 'tests/ios/hle_critical_section_generate.py',
+           ROOT / 'tests/ios/packed_cs_asm.py',
            ROOT / 'tests/ios/hle_critical_section_fixture/host.cpp', Path(__file__).resolve(),
            ROOT / 'tools/x86recomp/src/runtime/hle/hle.cpp',
            ROOT / 'tools/x86recomp/src/runtime/hle/hle.h',
            ROOT / 'tools/x86recomp/src/runtime/hle/kernel32.cpp']
 report['source_sha256'] = {str(f.relative_to(ROOT)): sha(f) for f in sources}
-cases = a.case or [(op, mode, layout) for op in range(8) for layout in range(5)
+cases = a.case or [(op, mode, layout) for op in range(8) for layout in range(10)
                    for mode in [256, 128, 129, 512, 513, 1024, 1025, 160, 161]]
+if a.threaded:
+    if not a.case: cases = [(8, 256, layout) for layout in (0, 5, 6, 7, 8, 9)]
+    if any(op != 8 or mode != 256 for op, mode, _ in cases):
+        p.error('--threaded requires operation 8, mode 256')
 for op, mode, layout in cases:
     name = f'op{op}-mode{mode}-layout{layout}'
     rc, log = run([out / 'host', generated / 't.exe', mode, op, layout], name)

@@ -1,0 +1,29 @@
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -707,7 +707,7 @@
+       }
+       AttachClip();
+       bool clipped = g_clip.on && g_clip.hwnd == h;
+-#ifdef SDL_PLATFORM_IOS
++#if defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_ANDROID)
+       constexpr bool ios_touch_coordinates = true;
+ #else
+       constexpr bool ios_touch_coordinates = false;
+@@ -822,7 +822,7 @@
+       bool down = e.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+       int ox, oy;
+       WindowOrigin(h, &ox, &oy);
+-#ifdef SDL_PLATFORM_IOS
++#if defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_ANDROID)
+       constexpr bool ios_button_coordinates = true;
+ #else
+       constexpr bool ios_button_coordinates = false;
+@@ -1109,7 +1109,7 @@
+   // Leave SIGINT/SIGTERM alone: SDL would turn them into quit events the
+   // game may ignore, making the process hard to stop.
+   SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+-#ifdef SDL_PLATFORM_IOS
++#if defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_ANDROID)
+   // SDL synthesizes touch as absolute mouse motion, even while ClipCursor
+   // enables relative mode. Keep those events; SDL zeros their raw deltas.
+   SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_WARP_MOTION, "1");

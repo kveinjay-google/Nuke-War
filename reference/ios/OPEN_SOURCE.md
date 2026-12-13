@@ -7,8 +7,9 @@
 | Public repository | https://github.com/kveinjay-google/Nuke-War |
 | Project website | https://nukehour.com |
 | reFrozen baseline | c35e24bef1c6a34b4d715aa85a4952005811489e |
-| Local source snapshot | 43ff8e6005adcd1dc1bfc432c7f7464579bb9d50 |
-| TestFlight build 8 runtime source | 2c26dcd327bb64afb4b9eaed62b17c5cd4c0ee51 |
+| Initial local source snapshot | 43ff8e6005adcd1dc1bfc432c7f7464579bb9d50 |
+| Historical build 8 runtime source | 2c26dcd327bb64afb4b9eaed62b17c5cd4c0ee51 |
+| iOS snapshot | 0.1.0 (24), 2026-12-13 |
 | x86recomp base | ad1b16b30b3cc049e47a1ebbf96e8066b32191e1 |
 | Full runtime SDL | 3.4.18 |
 | Separate diagnostic probe SDL | 3.2.24 |
@@ -16,18 +17,27 @@
 | LLVM Demangle | 23.1.4, pinned blob inventory in config/ios/llvm-demangle.json |
 | Last full target toolchain | Xcode 26.6 / 17F113, iPhoneOS SDK 26.5, minimum iOS 16.0 |
 
-The public main branch retains the fixed upstream ancestry and adds one
-consolidated iOS source commit. The original local development branch and its
-history remain preserved locally. Private device identifiers and owner paths
-have been replaced in published records. Device runners require an explicit
-`--device-udid`. UI-test signing takes explicit profile and identity arguments.
-Its XcodeGen settings accept `RF_TEAM_ID`, `RF_SIGN_IDENTITY` and `RF_PROFILE_UUID`
-as build settings. The inherited website workflow is manual and opt-in.
+## Build 24 source update
 
-Runtime/game behavior is unchanged by the publication preparation. Historical
-logs and screenshots referenced by the status records are local evidence and
-are outside this source checkout. The original upstream README remains below
-the Nuke War introduction. Historical records retain dated acceptance limits.
+The public history retains the upstream baseline and the first iOS snapshot.
+This update consolidates the working sources used for build 24, including
+changes outside the local commit history. Only the public iOS target and its
+shared dependencies are in scope. Private device reports, signing materials,
+game files and generated modules stay local. Supply your own device ID with
+`--device-udid` and set `RF_TEAM_ID`, `RF_SIGN_IDENTITY` and `RF_PROFILE_UUID`
+for acceptance builds.
+
+Use a fresh dependency checkout. The setup script skips patch application
+when the local x86recomp branch already exists. All 106 patches were replayed
+in filename order against the pinned base. The resulting src tree and top-level
+CMakeLists.txt matched the local build inputs. Patch 0105 contains only the
+status-bar change relative to 0104. The SDL timing patches live in patches/sdl3.
+StormLib 9.40 is fetched by CMake for map import with a pinned SHA-256.
+
+The public export passed the portable checks below and focused speed preference,
+SDL pointer, persistence, cursor and runtime tests on macOS. The SDL test used
+an existing host SDL build. The full signed build used local licensed inputs.
+The historical STATUS and TESTFLIGHT files are retained as dated records.
 
 ## Building on an Apple Silicon Mac
 

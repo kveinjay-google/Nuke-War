@@ -13,7 +13,7 @@
 #include <sys/statvfs.h>
 namespace refrozen::ios {
 struct ZipImportResult {std::string error;uint64_t bytes=0;explicit operator bool()const{return error.empty();}};
-inline ZipImportResult ExtractGameZip(const std::string& path,const std::string& destination,uint64_t limit,const std::function<bool(uint64_t)>& progress={},bool gameFilesOnly=false,bool mapsOnly=false){
+inline ZipImportResult ExtractGameZip(const std::string& path,const std::string& destination,uint64_t limit,const std::function<bool(uint64_t)>& progress={},bool gameFilesOnly=false,bool mapsOnly=false,bool campaignsOnly=false){
  namespace fs=std::filesystem;ZipImportResult r;
  auto fail=[&](const char* e){r.error=e;return r;};
  try {
@@ -74,15 +74,15 @@ inline ZipImportResult ExtractGameZip(const std::string& path,const std::string&
   }
   items=std::move(selected);
  }
- if(mapsOnly){
+ if(mapsOnly||campaignsOnly){
   std::vector<Item> selected;
   for(const auto& item:items){
    if(item.directory)continue;
    bool hidden=false;for(const auto& part:fs::path(item.name))if(part.string().starts_with(".")||part=="__MACOSX")hidden=true;
    auto extension=fs::path(item.name).extension().string();for(char& c:extension)if(c>='A'&&c<='Z')c+=32;
-   if(!hidden&&(extension==".w3m"||extension==".w3x"))selected.push_back(item);
+   if(!hidden&&(campaignsOnly?extension==".w3n":(extension==".w3m"||extension==".w3x")))selected.push_back(item);
   }
-  if(selected.empty())return fail("No .w3m or .w3x maps found");
+  if(selected.empty())return fail(campaignsOnly?"No .w3n campaigns found":"No .w3m or .w3x maps found");
   if(selected.size()>512)return fail("Too many maps in one import");
   items=std::move(selected);
  }

@@ -18,8 +18,10 @@ out.mkdir(parents=True, exist_ok=True)
 fixture = '''#import <Foundation/Foundation.h>
 #include "TouchControlsModel.h"
 #include "CameraFollow.h"
+#include "CameraGesturePreferences.h"
 #include "HudPresentation.h"
 #include "PortraitLayout.h"
+#include "SkillGesturePreferences.h"
 using namespace refrozen::ios;
 enum SDL_Scancode { SDL_SCANCODE_UNKNOWN=0, ''' + ','.join(scans) + ''' };
 ''' + native_tables + '''
@@ -56,6 +58,17 @@ int main(){@autoreleasepool {@try {
   check(cameraFollowHalfLifeMs.load()==60,"follow minimum bounded");
   check([c.preferences[@"language"] isEqual:@"en"]&&[c.preferences[@"race"] intValue]==3,"valid language and race survive");
   check([c.preferences[@"scale"] doubleValue]==1.25&&[c.preferences[@"opacity"] doubleValue]==.5,"valid sizes survive");
+  check([c.preferences[@"joystickScale"] doubleValue]==1.25,"legacy joystick size inherited");
+  c.preferences[@"scale"]=@.75;[c validatePreferences];
+  check([c.preferences[@"joystickScale"] doubleValue]==1.25,"joystick size independent of button scale");
+  c.preferences[@"joystickScale"]=@10;[c validatePreferences];
+  check([c.preferences[@"joystickScale"] doubleValue]==2,"joystick maximum bounded");
+  c.preferences[@"joystickScale"]=@-1;[c validatePreferences];
+  check([c.preferences[@"joystickScale"] doubleValue]==.5,"joystick minimum bounded");
+  for(id invalid in @[@(NAN),@(INFINITY),NSNull.null,@"large"]){
+    c.preferences[@"joystickScale"]=invalid;[c validatePreferences];
+    check([c.preferences[@"joystickScale"] doubleValue]==1,"malformed joystick size defaults");
+  }
   check([c.preferences[@"positions"][@"attack"][0] doubleValue]==.2,"valid position survives");
   c.preferences[@"positions"][@"portrait.hero.0"]=@[@.42,@.24];
   c.preferences[@"positions"][@"portrait.worker"]=@[@.61,@.48];

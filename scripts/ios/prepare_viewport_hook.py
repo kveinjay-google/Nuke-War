@@ -6,7 +6,7 @@ call sites and generated tables retain the public wrapper symbols.
 """
 from pathlib import Path
 import argparse
-ENTRIES=('6F39C090','6F6081C0')
+ENTRIES=('6F39C090','6F6081C0','6F6058F0','6F606770')
 def prepare(generated):
  changes={}
  sources={p:p.read_text() for p in generated.glob('gen_game_*.cpp')}

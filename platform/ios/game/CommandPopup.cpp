@@ -1,7 +1,11 @@
 #include "CommandPopup.h"
+#include "MouseCamera.h"
+#include "CommandReadback.h"
 #include "ControlGroups.h"
+#include "WorkerTask.h"
 #include "HeroMovementModel.h"
 #include "CameraFollow.h"
+#include "GameCheats.h"
 #include "HudPresentation.h"
 #include "runtime/runtime.h"
 #include "runtime/hle/present.h"
@@ -17,12 +21,14 @@ namespace refrozen::ios::popup {
 namespace {
 std::mutex mutex;
 bool enabled=false,anchored=false,candidatePending=false;
+uint64_t captureEpoch=0;CommandReadback commandReadback;
 Unit candidate;uint64_t candidateBorn=0;
 Point anchor;
 uint32_t viewport=0;Camera worldCamera;RoofCache roofCache;
 Selection selected;
 std::shared_ptr<const Snapshot> image,pendingFrame,heroImage;
 uint64_t nextHeroCapture=0;bool pendingHero=false,pendingMotion=false;std::optional<Point> pendingAim;
+Owner heroOwner;int heroWidth=0,heroHeight=0;
 uint32_t serial=0,pendingWindow=0;
 uint64_t nextCapture=0;
 uint64_t activation=0;
@@ -33,6 +39,13 @@ InventoryState inventoryState;int inventoryWidth=0,inventoryHeight=0;
 enum class InventoryPhase {Right,AwaitTarget,Target};
 struct InventoryRequest {uint32_t ticket=0,window=0;InventoryHit hit;std::optional<Point> target;InventoryPhase phase=InventoryPhase::Right;uint32_t mode=0;int button=3;};
 InventoryRequest inventoryPending,inventoryGuard;
+struct InventoryFocus {InventoryHit hit;uint32_t ticket=0;int button=0;bool targeting=false;uint64_t observed=0,started=0;};
+InventoryFocus inventoryFocus;
+struct TeleportRequest {
+ bool armed=false;uint32_t ticket=0,window=0,game=0,ui=0;
+ uint64_t epoch=0,generation=0,born=0;Unit unit;Point point;Camera camera;
+};
+TeleportRequest teleport;uint64_t teleportGeneration=0;
 struct SkillRequest {
  uint32_t ticket=0,window=0,mode=0;uint64_t born=0;State state;Point target;
  std::array<uint32_t,9> identity{};
@@ -64,8 +77,69 @@ bool read(uint32_t p,uint32_t& v){
  const bool ok=recomp::g_proc&&recomp::EvalGuestExpr(expr,&v);
  readTrace[traceCount++%readTrace.size()]={p,ok?v:0};return ok;
 }
+bool teleportSelection(const TeleportRequest& request){
+ {std::lock_guard lock(mutex);if(!enabled||request.generation!=teleportGeneration)return false;}
+ const auto session=gameCheats.snapshot();uint32_t game=0;
+ if(session.availability!=CheatAvailability::Ready||session.epoch!=request.epoch||
+    !read(0x6FAB65F4,game)||game!=request.game)return false;
+ const auto state=readState(read);
+ return state.ui==request.ui&&ownedHero(read,state)&&state.selection.units[0]==request.unit;
+}
+bool dispatchTeleport(recomp::Ctx& c,uint32_t hwnd,uint32_t ticket){
+ TeleportRequest request;
+ {std::lock_guard lock(mutex);
+  if(!ticket||ticket!=teleport.ticket)return false;
+  request=teleport;teleport={}; // consume before any guest callback
+  auto* window=recomp::SdlWindowFor(hwnd);
+  if(!enabled||!window||SDL_GetWindowID(window)!=request.window||!fresh(request.born))return true;
+ }
+ if(!teleportSelection(request)||c.esp<512)return true;
+ const auto saved=c;
+ struct RestoreContext {recomp::Ctx& c;recomp::Ctx saved;~RestoreContext(){c=saved;}} context{c,saved};
+ // Revalidate original network/replay predicates on the guest event owner.
+ if(recomp::CallGuest(c,0x6F53E670,{}))return true;
+ c=saved;if(recomp::CallGuest(c,0x6F53F160,{}))return true;
+ c=saved;
+ const uint32_t scratch=c.esp-256;
+ std::array<uint32_t,64> words{};
+ for(unsigned i=0;i<words.size();++i)words[i]=recomp::Rd32(scratch+i*4);
+ struct RestoreWords {uint32_t p;const std::array<uint32_t,64>& words;
+  ~RestoreWords(){for(unsigned i=0;i<words.size();++i)recomp::Wr32(p+i*4,words[i]);}
+ } restore{scratch,words};
+ for(unsigned i=0;i<words.size();++i)recomp::Wr32(scratch+i*4,0);
+ uint32_t world=0;
+ if(!read(request.ui+0x3bc,world)||!world||world>UINT32_MAX-0x13b)return true;
+ {std::lock_guard lock(mutex);
+  if(worldCamera.rectangle!=world+0x12c||worldCamera.view!=request.camera.view||
+     worldCamera.projection!=request.camera.projection||worldCamera.viewport!=request.camera.viewport)return true;
+ }
+ // Original 3983E0 request layout. Bit2 requests terrain only, +4 is the
+ // original base filter. Last argument zero rejects the fallback sky plane.
+ recomp::Wr32(scratch,2);recomp::Wr32(scratch+4,2);
+ c=saved;c.esp=scratch;c.ecx=world;
+ const auto result=recomp::CallGuest(c,0x6F397900,{
+  std::bit_cast<uint32_t>(float(request.point.x*.8)),
+  std::bit_cast<uint32_t>(float((1-request.point.y)*.6)),scratch,1,0});
+ if(result!=2||!teleportSelection(request))return true;
+ const float x=std::bit_cast<float>(recomp::Rd32(scratch+0x10));
+ const float y=std::bit_cast<float>(recomp::Rd32(scratch+0x14));
+ if(!std::isfinite(x)||!std::isfinite(y))return true;
+ uint32_t method=0;
+ if(!read(0x6F931934+0x180,method)||method!=0x6F2A5D50)return true;
+ // The audited SetUnitPosition native (3C5A50) first stops current orders,
+ // then calls CUnit virtual+180 with these exact ten arguments. Preserve
+ // that implementation's pathing/collision handling without inventing a JASS
+ // handle or writing unit coordinates from UIKit.
+ c=saved;c.esp=scratch;c.ecx=request.unit.address;
+ recomp::CallGuest(c,0x6F2A4B80,{1});
+ if(!teleportSelection(request))return true;
+ c=saved;c.esp=scratch;c.ecx=request.unit.address;
+ recomp::CallGuest(c,method,{scratch+0x10,scratch+0x14,1,1,UINT32_MAX,0,0,0,UINT32_MAX,0});
+ std::fprintf(stderr,"ios-teleport: offline unit=%08x destination=%.2f,%.2f ticket=%u\n",request.unit.address,x,y,ticket);
+ return true;
+}
 uint32_t nextID(){if(++serial==0)++serial;return serial;}
-void clear(){resetMotionLocked();heroImage.reset();nextHeroCapture=0;pendingHero=false;pendingMotion=false;pendingAim.reset();skillPending={};skillGuard={};inventoryGuard={};recomp::hle::CancelNativeTargetTap();inventoryPending={};anchored=false;candidatePending=false;image.reset();pending.reset();pendingWindow=0;pendingFrame.reset();nextCapture=0;}
+void clear(){++captureEpoch;++teleportGeneration;teleport={};resetMotionLocked();heroImage.reset();nextHeroCapture=0;pendingHero=false;pendingMotion=false;pendingAim.reset();skillPending={};skillGuard={};inventoryFocus={};inventoryGuard={};recomp::hle::CancelNativeTargetTap();inventoryPending={};anchored=false;candidatePending=false;image.reset();pending.reset();pendingWindow=0;pendingFrame.reset();nextCapture=0;}
 void picked(uint32_t target,uint32_t xb,uint32_t yb,uint32_t pickedViewport){
  const float x=std::bit_cast<float>(xb),y=std::bit_cast<float>(yb);
  if(!std::isfinite(x)||!std::isfinite(y)||x<0||x>.8f||y<0||y>.6f)return;
@@ -79,8 +153,18 @@ void picked(uint32_t target,uint32_t xb,uint32_t yb,uint32_t pickedViewport){
  clear();++activation;candidate=unit;candidateBorn=SDL_GetTicks();candidatePending=true;
  viewport=pickedViewport;anchor={x/.8,1-y/.6};
 }
-// Called only on the guest presentation owner, after the original game has
-// had an update to process the right-slot command. Never spin or sleep in it.
+// Read game memory only on the presentation owner. The hint never assumes
+// that a click succeeded: passive, refused and instant-use items stay idle.
+void advanceInventoryFocus(){
+ InventoryFocus value;
+ {std::lock_guard lock(mutex);if(!enabled||!inventoryFocus.ticket)return;value=inventoryFocus;}
+ const auto mode=inventoryTargetMode(read,value.hit.state.ui);
+ const bool targeting=mode&&readInventory(read,mode)==value.hit.state;
+ std::lock_guard lock(mutex);if(inventoryFocus.ticket!=value.ticket)return;
+ const auto now=SDL_GetTicks();
+ if(targeting){inventoryFocus.targeting=true;inventoryFocus.observed=now;}
+ else if(value.targeting||now<value.started||now-value.started>250)inventoryFocus={};
+}
 void advanceInventory(){
  InventoryRequest request;
  {std::lock_guard lock(mutex);if(!enabled||inventoryPending.phase!=InventoryPhase::AwaitTarget)return;request=inventoryPending;}
@@ -160,21 +244,31 @@ bool validateTarget(SDL_WindowID window,uint32_t token){
  if(!skillController(request,false))return false;
  std::lock_guard lock(mutex);return enabled&&skillGuard.ticket==token;
 }
-std::shared_ptr<Snapshot> captureGrid(recomp::gfx::Device& dev,int w,int h,const State& state){
+bool selectedWorkers(const State& state){
+ const auto workers=refrozen::ios::workerSelection(read);
+ if(!state.valid||workers.selection!=state.selection.object||workers.count!=state.selection.count||!workers.count)return false;
+ for(unsigned i=0;i<workers.count;++i){const auto& unit=state.selection.units[i];
+  if(workers.units[i]!=std::array<uint32_t,3>{unit.address,unit.index,unit.generation})return false;
+ }
+ return true;
+}
+std::shared_ptr<Snapshot> captureGrid(int w,int h,const State& state){
  if(!state.valid||w<=0||h<=0||w>8192||h>8192)return {};
  Rect bounds=state.cells[0].rect;
  for(const auto& c:state.cells){bounds.left=std::min(bounds.left,c.rect.left);bounds.top=std::min(bounds.top,c.rect.top);bounds.right=std::max(bounds.right,c.rect.right);bounds.bottom=std::max(bounds.bottom,c.rect.bottom);}
  const int left=std::clamp(int(std::floor(bounds.left*w)),0,w-1),top=std::clamp(int(std::floor(bounds.top*h)),0,h-1);
  const int right=std::clamp(int(std::ceil(bounds.right*w)),left+1,w),bottom=std::clamp(int(std::ceil(bounds.bottom*h)),top+1,h);
  const int width=right-left,height=bottom-top;if(uint64_t(width)*height>1024*1024)return {};
- auto frame=std::make_shared<Snapshot>();frame->width=width;frame->height=height;frame->sourceWidth=w;frame->sourceHeight=h;frame->left=left;frame->top=top;frame->state=state;
- auto pixels=std::make_shared<std::vector<uint8_t>>(size_t(width)*height*4);frame->bgra=pixels;
- dev.ReadBack({left,top,right,bottom},pixels->data(),uint32_t(width*4),recomp::gfx::Format::X8R8G8B8);
- if(!(readState(read)==state))return {};frame->born=SDL_GetTicks();return frame;
+ auto frame=std::make_shared<Snapshot>();frame->width=width;frame->height=height;frame->sourceWidth=w;frame->sourceHeight=h;frame->left=left;frame->top=top;frame->state=state;frame->worker=selectedWorkers(state);
+
+ frame=commandReadback.capture(std::move(frame),SDL_GetTicks());
+ if(!frame)return {};
+ for(unsigned i=0;i<12;++i)frame->commands[i]=readCommandInfo(read,state.cells[i]);
+ if(!(readState(read)==state))return {};return frame;
 }
-void captureHero(recomp::gfx::Device& dev,int w,int h){
- {std::lock_guard lock(mutex);if(!enabled)return;}
- auto state=readState(read);const bool hero=ownedHero(read,state);
+void captureHero(int w,int h,uint64_t epoch){
+ {std::lock_guard lock(mutex);if(!enabled||captureEpoch!=epoch)return;}
+ const auto owner=readOwner(read);const bool hero=ownedHero(read,owner);
  if(!hero){
   SkillRequest motion;
   {std::lock_guard lock(mutex);motion=motionCancel.request.ticket?motionCancel.request:(skillPending.motion?skillPending:(skillGuard.motion?skillGuard:SkillRequest{}));}
@@ -188,11 +282,20 @@ void captureHero(recomp::gfx::Device& dev,int w,int h){
  {std::lock_guard lock(mutex);
   if(!hero){heroImage.reset();nextHeroCapture=0;return;}
   if(skillGuard.ticket){skillGuard={};recomp::hle::CancelNativeTargetTap();}
-  if(heroImage&&heroImage->state!=state){heroImage.reset();nextHeroCapture=0;}
+  if(heroImage&&(heroOwner!=owner||heroWidth!=w||heroHeight!=h)){heroImage.reset();nextHeroCapture=0;}
   if(SDL_GetTicks()<nextHeroCapture)return;
-  nextHeroCapture=SDL_GetTicks()+250;camera=worldCamera;
+  camera=worldCamera;
  }
- auto frame=captureGrid(dev,w,h,state);if(!frame)return;
+ auto state=readState(read);
+ if(!state.valid||state.ui!=owner.ui||state.bar!=owner.bar||state.selection!=owner.selection||!ownedHero(read,state)){
+  std::lock_guard lock(mutex);heroImage.reset();nextHeroCapture=0;return;
+ }
+ auto frame=captureGrid(w,h,state);if(!frame)return;
+ // GPU completion and command metadata reads may span a guest-owner change.
+ // Equal command cells do not prove the same game/controller/player session.
+ if(readOwner(read)!=owner||!ownedHero(read,owner)){
+  std::lock_guard lock(mutex);heroImage.reset();nextHeroCapture=0;return;
+ }
  frame->hero=true;uint32_t world=0;std::array<double,4> r{};
  if(read(state.ui+0x3bc,world)&&world&&world<=UINT32_MAX-0x13b){
   bool valid=true;for(unsigned i=0;i<4;++i){uint32_t bits=0;if(!read(world+0x12c+i*4,bits)){valid=false;break;}r[i]=std::bit_cast<float>(bits);valid&=std::isfinite(r[i]);}
@@ -202,7 +305,7 @@ void captureHero(recomp::gfx::Device& dev,int w,int h){
    if(positioned&&camera.rectangle==world+0x12c&&SDL_GetTicks()>=camera.born&&SDL_GetTicks()-camera.born<=250)frame->heroOrigin=projectVertex(position,camera);
   }
  }
- std::lock_guard lock(mutex);if(!enabled)return;frame->id=nextID();heroImage=frame;
+ std::lock_guard lock(mutex);if(!enabled||captureEpoch!=epoch)return;heroOwner=owner;heroWidth=w;heroHeight=h;nextHeroCapture=frame->born+250;frame->id=nextID();heroImage=frame;
 }
 void present(recomp::gfx::Device& dev,int w,int h){
  struct Compose {recomp::gfx::Device& device;int w,h;~Compose(){if(auto f=hud::compositor.load())f(device,w,h);}} compose{dev,w,h};
@@ -212,12 +315,15 @@ void present(recomp::gfx::Device& dev,int w,int h){
  if(!groupSample||groupNow<groupSample||groupNow-groupSample>=100){
   groups::publish(groups::readSnapshot(read),groupNow);groupSample=groupNow;
  }
- advanceInventory();advanceMotionCancel();advanceSkill();captureHero(dev,w,h);advanceDeferred();
+ uint64_t epoch;bool capturing;
+ {std::lock_guard lock(mutex);epoch=captureEpoch;capturing=enabled;}
+ commandReadback.begin(dev,epoch,capturing);
+ advanceInventory();advanceInventoryFocus();advanceMotionCancel();advanceSkill();captureHero(w,h,epoch);advanceDeferred();
  // Sample only on the guest owner. UIKit holds use copied command geometry,
  // including box selections which never acquired an overhead anchor.
  bool sample=false;const auto sampleNow=SDL_GetTicks();
  {std::lock_guard lock(mutex);sample=enabled&&(!surfaceBorn||sampleNow<surfaceBorn||sampleNow-surfaceBorn>=100);}
- if(sample){auto current=readState(read);auto items=readInventory(read);auto minimap=readMinimap(read);
+ if(sample){auto current=readState(read);auto items=readInventoryCells(read,current);auto minimap=readMinimap(read);
   std::lock_guard lock(mutex);if(enabled){surfaceState=current;minimapRect=minimap;inventoryState=items;surfaceBorn=sampleNow;inventoryWidth=w;inventoryHeight=h;}}
 
  Point point;Selection selection;Unit unit;Camera camera;bool waiting=false;uint64_t born=0;
@@ -283,27 +389,13 @@ void present(recomp::gfx::Device& dev,int w,int h){
   std::lock_guard lock(mutex);image.reset();return;
  }
  point=*roof;
- {std::lock_guard lock(mutex);nextCapture=SDL_GetTicks()+250;}
- if(w<=0||h<=0||w>8192||h>8192)return;
- Rect bounds=state.cells[0].rect;
- for(auto& c:state.cells){bounds.left=std::min(bounds.left,c.rect.left);bounds.top=std::min(bounds.top,c.rect.top);bounds.right=std::max(bounds.right,c.rect.right);bounds.bottom=std::max(bounds.bottom,c.rect.bottom);}
- const int left=std::clamp(int(std::floor(bounds.left*w)),0,w-1),top=std::clamp(int(std::floor(bounds.top*h)),0,h-1);
- const int right=std::clamp(int(std::ceil(bounds.right*w)),left+1,w),bottom=std::clamp(int(std::ceil(bounds.bottom*h)),top+1,h);
- const int width=right-left,height=bottom-top;
- if(uint64_t(width)*height>1024*1024)return;
- auto frame=std::make_shared<Snapshot>();frame->width=width;frame->height=height;frame->sourceWidth=w;frame->sourceHeight=h;frame->left=left;frame->top=top;frame->anchor=point;frame->state=state;
- auto pixels=std::make_shared<std::vector<uint8_t>>(size_t(width)*height*4);
- frame->bgra=pixels;
- const auto start=SDL_GetTicksNS();
- // Bounded ROI only. Finish in the same callback, so no ticket can outlive
- // its device. The existing backend performs conversion and synchronization.
- dev.ReadBack({left,top,right,bottom},pixels->data(),uint32_t(width*4),recomp::gfx::Format::X8R8G8B8);
- const double ms=(SDL_GetTicksNS()-start)/1e6;
- if(!(readState(read)==state))return;
- frame->born=SDL_GetTicks();
- std::lock_guard lock(mutex);if(!enabled||!anchored||selected!=selection)return;
+ auto frame=captureGrid(w,h,state);if(!frame)return;
+ frame->anchor=point;
+ std::lock_guard lock(mutex);if(!enabled||captureEpoch!=epoch||!anchored||selected!=selection)return;
+ nextCapture=frame->born+250;
  frame->id=nextID();frame->activation=activation;image=frame;
- static unsigned reports=0;if(reports++<4)std::fprintf(stderr,"ios-command-popup: roi=%dx%d source=%dx%d readback=%.2fms id=%u roof=%.6f,%.6f\n",width,height,w,h,ms,frame->id,point.x,point.y);
+ const int width=frame->width,height=frame->height,left=frame->left,top=frame->top;
+ static unsigned reports=0;if(reports++<4)std::fprintf(stderr,"ios-command-popup: roi=%dx%d source=%dx%d async-age=%llums id=%u roof=%.6f,%.6f\n",width,height,w,h,static_cast<unsigned long long>(SDL_GetTicks()-frame->born),frame->id,point.x,point.y);
  if(reports==1&&std::getenv("REFROZEN_POPUP_DIAGNOSTIC")){
   // Reproducible local UIKit fixtures use the actual guest grid, never guessed
   // HUD spacing. Only geometry is logged; game pixels remain in local captures.
@@ -325,6 +417,7 @@ void hoverOriginal(uint32_t hwnd,int x,int y,int width,int height){
  SDL_PushEvent(&e);
 }
 void dispatch(recomp::Ctx& c,uint32_t hwnd,uint32_t proc,uint32_t ticket){
+ if(dispatchTeleport(c,hwnd,ticket))return;
  MotionCancel cancel;
  {std::lock_guard lock(mutex);if(ticket&&motionCancel.ticket==ticket){cancel=motionCancel;motionCancel.ticket=0;motionCancel.sent=true;}}
  if(cancel.request.ticket){
@@ -346,7 +439,7 @@ void dispatch(recomp::Ctx& c,uint32_t hwnd,uint32_t proc,uint32_t ticket){
   auto r=current.cells[inventory.hit.slot].rect;
   const int x=int((r.left+r.right)*.5*width),y=int((r.top+r.bottom)*.5*height);
   if(inventory.button==0){hoverOriginal(hwnd,x,y,width,height);return;}
-  std::fprintf(stderr,"ios-inventory: drop slot=%u point=%d,%d target=%d ticket=%u\n",inventory.hit.slot,x,y,bool(inventory.target),ticket);
+  std::fprintf(stderr,"ios-inventory: action slot=%u button=%d point=%d,%d target=%d ticket=%u\n",inventory.hit.slot,inventory.button,x,y,bool(inventory.target),ticket);
   if(targetPhase){
    if(inventory.target&&inventoryTargetMode(read,current.ui)==inventory.mode){
     {std::lock_guard lock(mutex);if(!enabled)return;inventoryGuard=inventory;}
@@ -356,7 +449,11 @@ void dispatch(recomp::Ctx& c,uint32_t hwnd,uint32_t proc,uint32_t ticket){
    }
    return;
   }
-  recomp::hle::ClickNativeCommand(c,hwnd,proc,x,y,3);
+  recomp::hle::ClickNativeCommand(c,hwnd,proc,x,y,inventory.button);
+  if(!inventory.target){
+   std::lock_guard lock(mutex);
+   if(enabled)inventoryFocus={inventory.hit,inventory.ticket,inventory.button,false,0,SDL_GetTicks()};
+  }
   // TFT switches modes during its next update, not synchronously inside
   // WndProc. A refused item remains normal and expires without a ground click.
   if(inventory.target){
@@ -414,6 +511,7 @@ void cameraUpdated(uint32_t rectangle){
  std::lock_guard lock(mutex);worldCamera=value;
 }
 void install(){
+ installPhysicalCameraWatch();
  {std::lock_guard lock(mutex);enabled=false;clear();}
  recomp::hle::nativeTargetTapValidator.store(validateTarget);
  selectedPickObserver.store(picked);recomp::hle::presentObserver.store(present);recomp::hle::nativeCommandHandler.store(dispatch);
@@ -421,7 +519,7 @@ void install(){
 void setEnabled(bool value){
  std::lock_guard lock(mutex);
  if(enabled==value)return;
- enabled=value;resetMotionLocked();heroImage.reset();nextHeroCapture=0;pendingHero=false;pendingMotion=false;pendingAim.reset();skillPending={};skillGuard={};inventoryGuard={};surfaceState={};minimapRect.reset();inventoryState={};surfaceBorn=0;inventoryPending={};
+ enabled=value;++captureEpoch;++teleportGeneration;teleport={};resetMotionLocked();heroImage.reset();nextHeroCapture=0;pendingHero=false;pendingMotion=false;pendingAim.reset();skillPending={};skillGuard={};inventoryGuard={};surfaceState={};minimapRect.reset();inventoryState={};surfaceBorn=0;inventoryPending={};inventoryFocus={};
  // Settings, editing and activation changes only suspend presentation. Keep
  // the selected identity; present() revalidates it before publishing new pixels.
  // Never keep an image or queued command across that suspension.
@@ -506,10 +604,20 @@ std::optional<InventoryHit> surfaceInventory(Point point){
   if(occupied(h)&&contains(h.state.cells[slot].rect,point))return h;
  }return {};
 }
+std::optional<InventoryHit> refreshInventory(const InventoryHit& hit){
+ std::lock_guard lock(mutex);
+ if(!enabled||!fresh(surfaceBorn)||!occupied(hit)||inventoryState!=hit.state||
+    inventoryWidth!=hit.width||inventoryHeight!=hit.height)return {};
+ return InventoryHit{inventoryState,hit.slot,surfaceBorn,inventoryWidth,inventoryHeight};
+}
+int inventoryTargetAction(){
+ std::lock_guard lock(mutex);
+ return enabled&&inventoryFocus.targeting&&fresh(inventoryFocus.observed)?inventoryFocus.button:0;
+}
 bool queueInventory(const InventoryHit& hit,uint32_t window,std::optional<Point> target,int button){
  std::lock_guard lock(mutex);
  if(inventoryPending.ticket&&!fresh(inventoryPending.hit.born))inventoryPending={};
- if((button!=0&&button!=3)||(button==0&&target)||!enabled||!window||inventoryPending.ticket||pendingWindow||!occupied(hit)||!fresh(hit.born)||
+ if((button!=0&&button!=1&&button!=3)||(button!=3&&target)||!enabled||!window||inventoryPending.ticket||pendingWindow||!occupied(hit)||!fresh(hit.born)||
     hit.state!=inventoryState||hit.width!=inventoryWidth||hit.height!=inventoryHeight||
     hit.width<=0||hit.height<=0||(target&&!inventoryDestination(hit,*target)))return false;
  inventoryGuard={};recomp::hle::CancelNativeTargetTap();
@@ -517,6 +625,48 @@ bool queueInventory(const InventoryHit& hit,uint32_t window,std::optional<Point>
  inventoryPending.button=button;
  if(!recomp::hle::PushNativeCommand(window,ticket)){inventoryPending={};return false;}
  cancelSkillLocked();return true;
+}
+void cancelTeleport(){std::lock_guard lock(mutex);++teleportGeneration;teleport={};}
+bool teleportArmed(){
+ std::lock_guard lock(mutex);
+ if(!enabled||!teleport.armed)return false;
+ const auto session=gameCheats.snapshot();
+ if(session.availability!=CheatAvailability::Ready||session.epoch!=teleport.epoch||
+    !heroImage||!fresh(heroImage->born)||heroImage->state.ui!=teleport.ui||
+    heroImage->state.selection.count!=1||heroImage->state.selection.units[0]!=teleport.unit){teleport={};return false;}
+ return true;
+}
+bool armTeleport(uint32_t window){
+ std::lock_guard lock(mutex);++teleportGeneration;teleport={};
+ const auto session=gameCheats.snapshot();uint32_t game=0;
+ if(!enabled||!window||session.availability!=CheatAvailability::Ready||!heroImage||
+    !fresh(heroImage->born)||!ownedHero(read,heroImage->state)||!read(0x6FAB65F4,game)||!game)return false;
+ cancelMotionLocked();cancelSkillLocked();inventoryPending={};inventoryGuard={};
+ pending.reset();pendingFrame.reset();pendingWindow=0;pendingHero=false;pendingMotion=false;pendingAim.reset();
+ teleport.generation=teleportGeneration;
+ teleport.armed=true;teleport.window=window;teleport.game=game;teleport.ui=heroImage->state.ui;
+ teleport.epoch=session.epoch;teleport.unit=heroImage->state.selection.units[0];return true;
+}
+bool queueTeleport(uint32_t window,Point point){
+ if(!teleportArmed())return false;
+ std::lock_guard lock(mutex);
+ if(!teleport.armed||window!=teleport.window||!heroImage||!contains(heroImage->world,point)||
+    (minimapRect&&contains(*minimapRect,point))||!fresh(worldCamera.born))return false;
+ teleport.point=point;teleport.camera=worldCamera;teleport.born=SDL_GetTicks();teleport.ticket=nextID();
+ if(!recomp::hle::PushNativeCommand(window,teleport.ticket)){teleport.ticket=0;return false;}
+ teleport.armed=false;return true;
+}
+bool queueTownPortal(uint32_t window){
+ std::optional<InventoryHit> scroll;
+ {
+  std::lock_guard lock(mutex);
+  for(unsigned slot=0;slot<6;++slot){
+   InventoryHit hit{inventoryState,slot,surfaceBorn,inventoryWidth,inventoryHeight};
+   if(hit.state.cells[slot].type==0x73747770&&occupied(hit)){scroll=hit;break;}
+  }
+ }
+ // queueInventory revalidates the complete snapshot after releasing the lock.
+ return scroll&&queueInventory(*scroll,window,std::nullopt,1);
 }
 bool queue(std::shared_ptr<const Snapshot> frame,unsigned slot,uint32_t window,int button){
  std::lock_guard lock(mutex);

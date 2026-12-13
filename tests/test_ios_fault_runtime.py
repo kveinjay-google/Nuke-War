@@ -7,6 +7,7 @@ string, atomic accesses and HLE bulk memory paths need a complete design.
 """
 import sys, pathlib, subprocess, os, struct, argparse, shlex
 p=argparse.ArgumentParser()
+p.add_argument("--emit-only",action="store_true",help="Generate the portable guest fault fixture without compiling or executing it")
 p.add_argument("--output-dir",type=pathlib.Path,help="isolated fixture and evidence directory")
 p.add_argument("--wrapped-functions",action="store_true",help="exercise existing manifest replacements for leaf/nonleaf through original lifted bodies")
 p.add_argument("--native-touch",action="store_true",help="verify native callback provenance through real lifted SEH and Resume")
@@ -277,6 +278,10 @@ if a.thread_exit:
  if(!same || mapped) {std::fprintf(stderr,"FAIL signal-stack restoration same=%d mapped=%d\n",same,mapped);std::abort();}
  std::fprintf(stderr,"PASS real ExitThread signal-stack restored and mapping released\n");return r?r:finished!=1;""")
     harness.write_text(text)
+
+if a.emit_only:
+    print('PASS portable guest SEH fixture generated:',out)
+    raise SystemExit(0)
 
 include=x86/'src'
 runtime=a.runtime_dir or pathlib.Path(os.environ.get('REFROZEN_X86RECOMP_BUILD',root/'build/macos-baseline/x86recomp'))

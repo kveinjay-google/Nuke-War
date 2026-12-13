@@ -1,0 +1,39 @@
+diff --git a/src/runtime/gfx/gpu_device.cpp b/src/runtime/gfx/gpu_device.cpp
+--- a/src/runtime/gfx/gpu_device.cpp
++++ b/src/runtime/gfx/gpu_device.cpp
+@@ -415,6 +415,11 @@
+ #if defined(__ANDROID__) || defined(__APPLE__)
+ #ifdef __ANDROID__
+     const char* gpu = SDL_GetStringProperty(SDL_GetGPUDeviceProperties(dev_), SDL_PROP_GPU_DEVICE_NAME_STRING, "");
++    // Android frames can submit more than four buffers. Eight permits overlap
++    // without unbounding level-load staging, including fragment-clip devices.
++    // Shader specialization remains a separate, GPU-specific policy.
++    max_in_flight_ = 8;
++    std::fprintf(stderr, "gfx: bounded submission limit=%zu\n", max_in_flight_);
+     // The 750 path is measured on Xiaomi 14 Ultra; keep other Adreno
+     // generations on the full shader until tested. Fragment-clip devices need
+     // their separate shader interface and must never use these variants.
+@@ -1764,4 +1769,4 @@
+-  // Submits cmd, keeping at most kMaxInFlight submissions unfinished.
++  // Submits cmd, keeping at most max_in_flight_ submissions unfinished.
+   // Each flush maps the upload transfer buffer cycling: while earlier
+   // submissions still use it, SDL gives the mapping a fresh buffer of the
+   // same size and keeps it for reuse. Unbounded, a burst of flushes with
+@@ -1772,7 +1777,7 @@
+     if (!f) FatalF("gfx: SDL_SubmitGPUCommandBuffer: %s", SDL_GetError());
+     in_flight_.push_back(f);
+     while (!in_flight_.empty() &&
+-           (in_flight_.size() > kMaxInFlight || SDL_QueryGPUFence(dev_, in_flight_.front()))) {
++           (in_flight_.size() > max_in_flight_ || SDL_QueryGPUFence(dev_, in_flight_.front()))) {
+       WorkScope work(Work::GpuWait);
+       SDL_WaitForGPUFences(dev_, true, &in_flight_.front(), 1);
+       SDL_ReleaseGPUFence(dev_, in_flight_.front());
+@@ -2761,7 +2766,7 @@
+   SDL_GPUBuffer* ibuf_ = nullptr;
+   uint32_t vbuf_cap_ = 0, ibuf_cap_ = 0;
+   SDL_GPUTransferBuffer* upload_tb_ = nullptr;
+-  static constexpr size_t kMaxInFlight = 4;
++  size_t max_in_flight_ = 4;
+   std::deque<SDL_GPUFence*> in_flight_;  // submitted, not known finished
+   SDL_GPUTransferBuffer* download_tb_ = nullptr;
+   std::map<uint32_t, Read> reads_;  // StartReadBack tickets

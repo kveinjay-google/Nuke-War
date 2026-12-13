@@ -1,0 +1,21 @@
+--- a/src/runtime/hle/opengl32.cpp
++++ b/src/runtime/hle/opengl32.cpp
+@@ -236,7 +236,17 @@
+   if (!ctx->gl) {
+     SDL_Window* w = SdlWindowFor(ctx->hwnd);
+     if (!w) return 0;
+-    ctx->dev = CreateGfxDevice(w);
++    ctx->dev = gfx::CreateDevice(GfxBackend(), w);
++    if (!ctx->dev) {
++      // wglMakeCurrent reports failure; resource allocation must not kill the
++      // process. A failed bind leaves no current context (Win32 contract).
++      WarnF("wglMakeCurrent: graphics device creation failed hwnd=%08x: %s\n",
++            ctx->hwnd, SDL_GetError());
++      t_current = nullptr;
++      t_current_hglrc = t_current_dc = 0;
++      SetLastError(31);  // ERROR_GEN_FAILURE; SDL supplies the detailed reason.
++      return 0;
++    }
+     int pw, ph;
+     FramebufferSize(ctx->hwnd, &pw, &ph);
+     ctx->dev->ResetSwapChain(pw, ph, false);

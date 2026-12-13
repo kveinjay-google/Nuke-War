@@ -1,0 +1,54 @@
+--- a/src/runtime/gfx/device.h
++++ b/src/runtime/gfx/device.h
+@@ -150,7 +150,11 @@
+ };
+
+ class Device {
++  // Owner-thread clients may retain tickets, never a device lifetime. A weak
++  // token also distinguishes a new device allocated at the same address.
++  const std::shared_ptr<const void> readback_lifetime_ = std::make_shared<int>(0);
+  public:
++  std::weak_ptr<const void> ReadBackLifetime() const { return readback_lifetime_; }
+   virtual ~Device() = default;
+
+   // (Re)creates the swap chain: a w x h back buffer presented to the
+@@ -210,6 +214,9 @@
+   // that copy and converts it as ReadBack does, or only drops it if `dst`
+   // is null. Every ticket is finished exactly once.
+   virtual uint32_t StartReadBack(const Rect& r) = 0;
++  // Nonblocking, true only for a valid completed ticket. Call on the device
++  // owner thread before FinishReadBack when waiting is forbidden.
++  virtual bool ReadBackReady(uint32_t ticket) = 0;
+   virtual void FinishReadBack(uint32_t ticket, void* dst, uint32_t pitch,
+                               Format fmt) = 0;
+
+--- a/src/runtime/gfx/gpu_device.cpp
++++ b/src/runtime/gfx/gpu_device.cpp
+@@ -772,6 +772,13 @@
+     if (!t) t = next_read_++;
+     reads_[t] = StartRead(pass_color_, pass_w_, pass_h_, r, false, pass_levels_[0]);
+     return t;
++  }
++
++  bool ReadBackReady(uint32_t ticket) override {
++    std::lock_guard<std::recursive_mutex> l(mu_);
++    auto it = reads_.find(ticket);
++    return it != reads_.end() &&
++           (!it->second.fence || SDL_QueryGPUFence(dev_, it->second.fence));
+   }
+
+   void FinishReadBack(uint32_t ticket, void* dst, uint32_t pitch, Format fmt) override {
+--- a/src/runtime/gfx/d3d9_device.cpp
++++ b/src/runtime/gfx/d3d9_device.cpp
+@@ -401,6 +401,11 @@
+       ReadBack(r, rd.px.data(), uint32_t(w) * 4, Format::A8R8G8B8);
+     }
+     return t;
++  }
++
++  bool ReadBackReady(uint32_t ticket) override {
++    // This backend's StartReadBack already completes GetRenderTargetData.
++    return reads_.find(ticket) != reads_.end();
+   }
+
+   void FinishReadBack(uint32_t ticket, void* dst, uint32_t pitch, Format fmt) override {

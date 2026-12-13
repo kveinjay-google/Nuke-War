@@ -1,0 +1,14 @@
+diff --git a/src/runtime/faultable_copy_arm64.S b/src/runtime/faultable_copy_arm64.S
+--- a/src/runtime/faultable_copy_arm64.S
++++ b/src/runtime/faultable_copy_arm64.S
+@@ -9,6 +9,10 @@
+ .text
+ .p2align 2
+ .globl RF_SYMBOL(rf_faultable_copy)
++#if defined(__ELF__)
++// All guest callers live in this DSO; avoid a PLT hop without changing EH.
++.hidden RF_SYMBOL(rf_faultable_copy)
++#endif
+ RF_SYMBOL(rf_faultable_copy):
+ .cfi_startproc
+ stp x29,x30,[sp,#-16]!

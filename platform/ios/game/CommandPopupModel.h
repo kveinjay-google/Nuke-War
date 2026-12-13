@@ -19,6 +19,7 @@ struct Cell {
  bool operator==(const Cell&)const=default;
 };
 struct State {bool valid=false;uint32_t ui=0,bar=0;Selection selection;std::array<Cell,12> cells{};unsigned count()const{unsigned n=0;for(const auto& c:cells)if(c.occupied())++n;return n;}bool operator==(const State&)const=default;};
+struct Owner {bool valid=false;uint32_t ui=0,bar=0,controller=0,game=0,slot=0,player=0;Selection selection;bool operator==(const Owner&)const=default;};
 // Pinned TFT 1.26a: CGameUI+3c8 -> CGrid; rows/columns 124/128,
 // row descriptors at 154, 16 bytes each, cell pointer at descriptor+8.
 // CLayoutFrame rectangle is bottom,left,top,right at +44..50, valid +54.
@@ -50,15 +51,17 @@ template<class Read> std::optional<Rect> readMinimapContent(Read read){
  const double dx=frame->width()*x/256.,dy=frame->height()*y/256.;
  return Rect{frame->left+dx,frame->top+dy,frame->right-dx,frame->bottom-dy};
 }
-template<class Read> State readState(Read read,uint32_t expectedMode=0){
- State s;
+// Selection/controller identity is checked every frame; command geometry and
+// descriptions can then use the existing bounded capture interval.
+template<class Read> Owner readOwner(Read read,uint32_t expectedMode=0){
+ Owner s;
  auto field=[&](uint32_t p,uint32_t off,uint32_t& v){return p&&p<=UINT32_MAX-off-3&&read(p+off,v);};
- uint32_t active,normal,game,slot,player,node,vt,rows,cols,array;
+ uint32_t active,node,vt;
  if(!read(0x6FAB4F80,s.ui)||!field(s.ui,0x1b4,active)||!active||
-    !field(s.ui,0x214,normal)||active!=(expectedMode?expectedMode:normal)||!field(s.ui,0x3c8,s.bar)||
-    !read(0x6FAB65F4,game)||!field(game,0x28,slot))return {};
- slot&=0xffff;
- if(slot>=16||!field(game,0x58+slot*4,player)||!field(player,0x34,s.selection.object)||
+    !field(s.ui,0x214,s.controller)||active!=(expectedMode?expectedMode:s.controller)||!field(s.ui,0x3c8,s.bar)||
+    !read(0x6FAB65F4,s.game)||!field(s.game,0x28,s.slot))return {};
+ s.slot&=0xffff;
+ if(s.slot>=16||!field(s.game,0x58+s.slot*4,s.player)||!field(s.player,0x34,s.selection.object)||
     !field(s.selection.object,0x10,s.selection.count)||!s.selection.count||s.selection.count>256||
     !field(s.selection.object,0x0c,node))return {};
  for(unsigned i=0;i<s.selection.count;++i){
@@ -70,6 +73,13 @@ template<class Read> State readState(Read read,uint32_t expectedMode=0){
    if(!field(node,4,node))return {};
  }
  if(node&&node<0x80000000u)return {};
+ s.valid=true;return s;
+}
+template<class Read> State readState(Read read,uint32_t expectedMode=0){
+ const auto owner=readOwner(read,expectedMode);if(!owner.valid)return {};
+ State s;s.ui=owner.ui;s.bar=owner.bar;s.selection=owner.selection;
+ auto field=[&](uint32_t p,uint32_t off,uint32_t& v){return p&&p<=UINT32_MAX-off-3&&read(p+off,v);};
+ uint32_t vt,rows,cols,array;
  if(!field(s.bar,0x124,rows)||rows!=3||!field(s.bar,0x128,cols)||cols!=4||!field(s.bar,0x154,array))return {};
  for(unsigned row=0;row<3;++row){
    uint32_t count,cells;

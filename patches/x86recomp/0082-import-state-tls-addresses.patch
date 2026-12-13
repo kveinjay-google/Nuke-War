@@ -1,0 +1,35 @@
+--- a/src/runtime/hle/hle.cpp
++++ b/src/runtime/hle/hle.cpp
+@@ -186,18 +186,23 @@
+   // Restore both fault-delivery eligibility and diagnostic state on every
+   // exit, before the owning lifted frame runs its continuation.
+   struct ImportState {
+-    const char* name = t_wd_hle_name;
+-    uint32_t ret = t_wd_hle_ret;
+-    int depth = t_hle_depth;
++    // Resolve each host TLS address once. Nested guest callbacks stay on
++    // this host thread; save/restore values, never cache their contents.
++    const char*& name_slot = t_wd_hle_name;
++    uint32_t& ret_slot = t_wd_hle_ret;
++    int& depth_slot = t_hle_depth;
++    const char* name = name_slot;
++    uint32_t ret = ret_slot;
++    int depth = depth_slot;
+     ImportState(const char* current, uint32_t caller) {
+-      t_wd_hle_name = current;
+-      t_wd_hle_ret = caller;
+-      ++t_hle_depth;
++      name_slot = current;
++      ret_slot = caller;
++      ++depth_slot;
+     }
+     ~ImportState() {
+-      t_hle_depth = depth;
+-      t_wd_hle_name = name;
+-      t_wd_hle_ret = ret;
++      depth_slot = depth;
++      name_slot = name;
++      ret_slot = ret;
+     }
+   };
+   uint32_t r;

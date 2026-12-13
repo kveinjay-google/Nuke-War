@@ -1,0 +1,351 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -64,7 +64,7 @@
+ # raised by a fault is rethrown as if the faulting instruction had made a
+ # call (runtime/platform.h); that needs a frame record in every function
+ # that can fault on guest memory, leaf functions included.
+-if(APPLE)
++if(APPLE OR ANDROID)
+   set(RECOMP_FAULT_FRAME_FLAGS -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer
+       CACHE INTERNAL "")
+ else()
+@@ -80,7 +80,11 @@
+ # initial-exec model: the fault handler reads them, and a general-dynamic
+ # access can allocate. --no-undefined holds Linux to what macOS requires
+ # of a dylib: everything it uses comes from the libraries it links.
+-add_compile_options(-ftls-model=initial-exec)
++# Android loads the game through System.loadLibrary after process startup.
++# Bionic needs dynamic TLS for this DSO; initial-exec is startup-only.
++if(NOT ANDROID)
++  add_compile_options(-ftls-model=initial-exec)
++endif()
+ if(NOT APPLE)
+   string(APPEND CMAKE_SHARED_LINKER_FLAGS " -Wl,--no-undefined")
+ endif()
+@@ -146,10 +150,14 @@
+ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+   enable_language(ASM)
+   target_sources(recomp_runtime PRIVATE src/runtime/stack_ios.S)
++elseif(ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
++  enable_language(ASM)
++  target_sources(recomp_runtime PRIVATE src/runtime/stack_android.S)
+ endif()
+ if(RECOMP_FAULTABLE_MEMORY)
+-  if(NOT APPLE OR NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+-    message(FATAL_ERROR "RECOMP_FAULTABLE_MEMORY currently requires Apple arm64")
++  if(NOT (APPLE AND CMAKE_OSX_ARCHITECTURES STREQUAL "arm64") AND
++     NOT (ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a"))
++    message(FATAL_ERROR "RECOMP_FAULTABLE_MEMORY requires Apple or Android arm64")
+   endif()
+   enable_language(ASM)
+   target_sources(recomp_runtime PRIVATE src/runtime/faultable_copy_arm64.S
+diff --git a/src/runtime/platform.h b/src/runtime/platform.h
+--- a/src/runtime/platform.h
++++ b/src/runtime/platform.h
+@@ -52,7 +52,9 @@
+ #elif defined(__aarch64__)
+   // FZ (24), RMode (22-23), the trap enables IDE (15) and IXE..IOE
+   // (8-12), and FEAT_AFP's NEP, AH and FIZ (0-2).
+-  if (env.__fpcr & 0x01C09F07u) return "FPCR is not the default";
++  uint64_t fpcr;
++  __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr));
++  if (fpcr & 0x01C09F07u) return "FPCR is not the default";
+ #endif
+   volatile double one = 1.0, tiny = 0x1p-1022, denormal = 0x1p-1060;
+   if (one + 0x1p-53 != 1.0 || one + 0x1.8p-53 == 1.0 || -one - 0x1.8p-53 == -1.0)
+@@ -92,7 +94,7 @@
+ // Whether a C++ exception thrown inside a signal handler unwinds through
+ // the signal frame into the interrupted code. glibc's unwinder steps
+ // through the kernel's signal trampoline; Darwin's does not.
+-#if defined(__APPLE__)
++#if defined(__APPLE__) || defined(__ANDROID__)
+ inline constexpr bool kThrowThroughSignalFrames = false;
+ #else
+ inline constexpr bool kThrowThroughSignalFrames = true;
+diff --git a/src/runtime/platform.cpp b/src/runtime/platform.cpp
+--- a/src/runtime/platform.cpp
++++ b/src/runtime/platform.cpp
+@@ -16,6 +16,11 @@
+ #endif
+ #endif
+ 
++#if defined(__ANDROID__) && defined(__aarch64__)
++#include <asm/sigcontext.h>
++extern "C" void rf_android_run_on_stack(void*, size_t, void (*)());
++#endif
++
+ #include <errno.h>
+ #include <signal.h>
+ #include <string.h>
+@@ -33,7 +38,7 @@
+ 
+ namespace recomp::platform {
+ 
+-#if !(defined(__APPLE__) && TARGET_OS_IPHONE && defined(__aarch64__))
++#if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IPHONE && defined(__aarch64__))
+ namespace {
+ ucontext_t g_caller_ctx, g_stack_ctx;
+ }
+@@ -48,6 +53,8 @@
+ void RunOnStack(void* stack, size_t size, void (*fn)()) {
+ #if defined(__APPLE__) && TARGET_OS_IPHONE && defined(__aarch64__)
+   rf_ios_run_on_stack(stack, size, fn);
++#elif defined(__ANDROID__) && defined(__aarch64__)
++  rf_android_run_on_stack(stack, size, fn);
+ #else
+   constexpr size_t kEndFrame = 16;
+   memset(static_cast<char*>(stack) + size - kEndFrame, 0, kEndFrame);
+@@ -61,7 +68,7 @@
+ }
+ #pragma clang diagnostic pop
+ 
+-#if defined(RECOMP_FAULTABLE_MEMORY) && defined(__APPLE__) && defined(__aarch64__)
++#if defined(RECOMP_FAULTABLE_MEMORY) && defined(__aarch64__)
+ extern "C" const char rf_atomic_rmw_begin[], rf_atomic_rmw_end[];
+ #endif
+ 
+@@ -74,6 +81,34 @@
+   f.write = (g[REG_ERR] & 2) != 0;  // page-fault error code: W/R bit
+   f.pc = uintptr_t(g[REG_RIP]);
+   f.caller = *reinterpret_cast<const uintptr_t*>(g[REG_RSP]);
++#elif defined(__ANDROID__) && defined(__aarch64__)
++  f.pc = u->uc_mcontext.pc;
++  f.caller = u->uc_mcontext.regs[30];
++  // Linux arm64 signal ABI, asm/sigcontext.h. Only data-abort ESRs carry WnR.
++  const auto& reserved = u->uc_mcontext.__reserved;
++  size_t offset = 0;
++  while (offset + sizeof(_aarch64_ctx) <= sizeof(reserved)) {
++    _aarch64_ctx header;
++    memcpy(&header, reserved + offset, sizeof(header));
++    if (header.size < sizeof(header) || header.size % 16 ||
++        header.size > sizeof(reserved) - offset) break;
++    if (header.magic == ESR_MAGIC && header.size >= sizeof(esr_context)) {
++      esr_context esr;
++      memcpy(&esr, reserved + offset, sizeof(esr));
++      const unsigned exception = (esr.esr >> 26) & 0x3f;
++      f.write_known = exception == 0x24 || exception == 0x25;
++      f.write = f.write_known && ((esr.esr >> 6) & 1);
++      break;
++    }
++    offset += header.size;
++  }
++#if defined(RECOMP_FAULTABLE_MEMORY)
++  if (f.pc >= reinterpret_cast<uintptr_t>(rf_atomic_rmw_begin) &&
++      f.pc < reinterpret_cast<uintptr_t>(rf_atomic_rmw_end)) {
++    f.write_known = true;
++    f.write = true;
++  }
++#endif
+ #elif defined(__APPLE__) && defined(__aarch64__)
+   const auto& es = u->uc_mcontext->__es;
+   const auto& ss = u->uc_mcontext->__ss;
+@@ -163,6 +198,11 @@
+   ss.__lr = ss.__pc + 4;
+   ss.__pc = reinterpret_cast<uint64_t>(fn);
+   return true;
++#elif defined(__ANDROID__) && defined(__aarch64__)
++  auto& context = static_cast<ucontext_t*>(uc)->uc_mcontext;
++  context.regs[30] = context.pc + 4;
++  context.pc = reinterpret_cast<uintptr_t>(fn);
++  return true;
+ #else
+   (void)uc;
+   (void)fn;
+diff --git a/src/runtime/faultable_copy_arm64.S b/src/runtime/faultable_copy_arm64.S
+--- a/src/runtime/faultable_copy_arm64.S
++++ b/src/runtime/faultable_copy_arm64.S
+@@ -1,10 +1,15 @@
++#if defined(__APPLE__)
++#define RF_SYMBOL(name) _##name
++#else
++#define RF_SYMBOL(name) name
++#endif
+ // Darwin arm64 faultable memcpy boundary, deliberately opaque to LLVM.
+ // No noexcept/nounwind declaration: callers need EH edges for GuestResume.
+ // Non-overlapping regions only, matching memcpy. No atomic semantics.
+ .text
+ .p2align 2
+-.globl _rf_faultable_copy
+-_rf_faultable_copy:
++.globl RF_SYMBOL(rf_faultable_copy)
++RF_SYMBOL(rf_faultable_copy):
+ .cfi_startproc
+ stp x29,x30,[sp,#-16]!
+ .cfi_def_cfa_offset 16
+@@ -22,3 +27,7 @@
+ .cfi_def_cfa_offset 0
+ ret
+ .cfi_endproc
++
++#if defined(__ELF__)
++.section .note.GNU-stack,"",%progbits
++#endif
+diff --git a/src/runtime/atomic_arm64.S b/src/runtime/atomic_arm64.S
+--- a/src/runtime/atomic_arm64.S
++++ b/src/runtime/atomic_arm64.S
+@@ -1,10 +1,15 @@
++#if defined(__APPLE__)
++#define RF_SYMBOL(name) _##name
++#else
++#define RF_SYMBOL(name) name
++#endif
+ // Aligned Darwin ARM64 guest RMW boundaries. All memory operations in this
+ // range belong to guest write instructions, including their initial read.
+ // Conservative full barriers preserve seq_cst; no LSE CPU feature required.
+ .text
+ .p2align 2
+-.globl _rf_atomic_rmw_begin
+-_rf_atomic_rmw_begin:
++.globl RF_SYMBOL(rf_atomic_rmw_begin)
++RF_SYMBOL(rf_atomic_rmw_begin):
+ 
+ .macro ENTER
+ .cfi_startproc
+@@ -23,23 +28,23 @@
+ .cfi_endproc
+ .endm
+ 
+-.globl _rf_atomic_rmw_load32
+-_rf_atomic_rmw_load32:
++.globl RF_SYMBOL(rf_atomic_rmw_load32)
++RF_SYMBOL(rf_atomic_rmw_load32):
+ ENTER
+ dmb ish
+ ldar w0,[x0]
+ dmb ish
+ LEAVE
+-.globl _rf_atomic_rmw_load64
+-_rf_atomic_rmw_load64:
++.globl RF_SYMBOL(rf_atomic_rmw_load64)
++RF_SYMBOL(rf_atomic_rmw_load64):
+ ENTER
+ dmb ish
+ ldar x0,[x0]
+ dmb ish
+ LEAVE
+ 
+-.globl _rf_atomic_exchange32
+-_rf_atomic_exchange32:
++.globl RF_SYMBOL(rf_atomic_exchange32)
++RF_SYMBOL(rf_atomic_exchange32):
+ ENTER
+ dmb ish
+ 1: ldaxr w2,[x0]
+@@ -48,8 +53,8 @@
+ dmb ish
+ mov w0,w2
+ LEAVE
+-.globl _rf_atomic_exchange64
+-_rf_atomic_exchange64:
++.globl RF_SYMBOL(rf_atomic_exchange64)
++RF_SYMBOL(rf_atomic_exchange64):
+ ENTER
+ dmb ish
+ 1: ldaxr x2,[x0]
+@@ -59,8 +64,8 @@
+ mov x0,x2
+ LEAVE
+ 
+-.globl _rf_atomic_cas32
+-_rf_atomic_cas32:
++.globl RF_SYMBOL(rf_atomic_cas32)
++RF_SYMBOL(rf_atomic_cas32):
+ ENTER
+ dmb ish
+ 1: ldaxr w3,[x0]
+@@ -72,8 +77,8 @@
+ dmb ish
+ mov w0,w3
+ LEAVE
+-.globl _rf_atomic_cas64
+-_rf_atomic_cas64:
++.globl RF_SYMBOL(rf_atomic_cas64)
++RF_SYMBOL(rf_atomic_cas64):
+ ENTER
+ dmb ish
+ 1: ldaxr x3,[x0]
+@@ -84,5 +89,9 @@
+ dmb ish
+ mov x0,x3
+ LEAVE
+-.globl _rf_atomic_rmw_end
+-_rf_atomic_rmw_end:
++.globl RF_SYMBOL(rf_atomic_rmw_end)
++RF_SYMBOL(rf_atomic_rmw_end):
++
++#if defined(__ELF__)
++.section .note.GNU-stack,"",%progbits
++#endif
+diff --git a/src/runtime/stack_android.S b/src/runtime/stack_android.S
+new file mode 100644
+--- /dev/null
++++ b/src/runtime/stack_android.S
+@@ -0,0 +1,67 @@
++// AAPCS64 nonvolatile state, one synchronous call on a caller-owned stack.
++// x19 retains the original frame for both normal return and DWARF unwind.
++// ELF/Android entry. Stack ownership stays with the calling thread.
++.text
++.p2align 2
++.globl rf_android_run_on_stack
++.type rf_android_run_on_stack, %function
++rf_android_run_on_stack:
++.cfi_startproc
++  sub sp, sp, #160
++.cfi_def_cfa_offset 160
++  stp x29, x30, [sp, #0]
++  stp x19, x20, [sp, #16]
++  stp x21, x22, [sp, #32]
++  stp x23, x24, [sp, #48]
++  stp x25, x26, [sp, #64]
++  stp x27, x28, [sp, #80]
++  stp d8, d9, [sp, #96]
++  stp d10, d11, [sp, #112]
++  stp d12, d13, [sp, #128]
++  stp d14, d15, [sp, #144]
++.cfi_offset x29, -160
++.cfi_offset x30, -152
++.cfi_offset x19, -144
++.cfi_offset x20, -136
++.cfi_offset x21, -128
++.cfi_offset x22, -120
++.cfi_offset x23, -112
++.cfi_offset x24, -104
++.cfi_offset x25, -96
++.cfi_offset x26, -88
++.cfi_offset x27, -80
++.cfi_offset x28, -72
++.cfi_offset d8, -64
++.cfi_offset d9, -56
++.cfi_offset d10, -48
++.cfi_offset d11, -40
++.cfi_offset d12, -32
++.cfi_offset d13, -24
++.cfi_offset d14, -16
++.cfi_offset d15, -8
++  mov x29, sp
++  mov x19, sp
++.cfi_def_cfa x19, 160
++  add x9, x0, x1
++  and x9, x9, #-16
++  mov sp, x9
++  blr x2
++  mov sp, x19
++.cfi_def_cfa sp, 160
++  ldp d14, d15, [sp, #144]
++  ldp d12, d13, [sp, #128]
++  ldp d10, d11, [sp, #112]
++  ldp d8, d9, [sp, #96]
++  ldp x27, x28, [sp, #80]
++  ldp x25, x26, [sp, #64]
++  ldp x23, x24, [sp, #48]
++  ldp x21, x22, [sp, #32]
++  ldp x19, x20, [sp, #16]
++  ldp x29, x30, [sp, #0]
++  add sp, sp, #160
++.cfi_def_cfa_offset 0
++  ret
++.cfi_endproc
++
++.size rf_android_run_on_stack, .-rf_android_run_on_stack
++.section .note.GNU-stack,"",%progbits

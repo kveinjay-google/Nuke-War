@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Explicit simulator-only synthetic UI integration. Never uses a real device."""
+"""Simulator UI integration with synthetic game data and optional real campaign. Never uses a real device."""
 from pathlib import Path
 import argparse,json,os,plistlib,re,shutil,subprocess,tempfile,time,uuid,zipfile,runpy,struct
 ROOT=Path(__file__).resolve().parents[1]
-p=argparse.ArgumentParser();p.add_argument('--simulator',default=os.environ.get('REFROZEN_TEST_SIMULATOR'),required=not os.environ.get('REFROZEN_TEST_SIMULATOR'));p.add_argument('--language',choices=['zh','en'],default='en');p.add_argument('--out',type=Path);a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--simulator',default=os.environ.get('REFROZEN_TEST_SIMULATOR'),required=not os.environ.get('REFROZEN_TEST_SIMULATOR'));p.add_argument('--language',choices=['zh','en'],default='en');p.add_argument('--campaign',type=Path);p.add_argument('--out',type=Path);a=p.parse_args()
 if not re.fullmatch(r'[0-9A-Fa-f-]{36}',a.simulator):p.error('explicit simulator UUID required')
 out=(a.out or ROOT/'build'/('import-ui-sim-'+a.language)).resolve();out.mkdir(parents=True,exist_ok=True)
 bundle='org.refrozen.local.kevin.import-uitest';app=out/'ReFrozenImportUITest.app';app.mkdir(exist_ok=True)
@@ -12,16 +12,30 @@ def run(args,timeout=30):
  with (out/'commands.log').open('a') as f:f.write(repr(args)+'\n'+r.stdout+r.stderr+'\n')
  r.check_returncode();return r.stdout.strip()
 sdk=run(['xcrun','--sdk','iphonesimulator','--show-sdk-path'])
-run(['xcrun','--sdk','iphonesimulator','clang++','-std=c++20','-O2','-fobjc-arc','-target','arm64-apple-ios16.0-simulator','-isysroot',sdk,'-Wno-deprecated-declarations','-I'+str(ROOT/'platform/ios/game'),'-I'+str(ROOT/'tools/x86recomp/src'),str(ROOT/'tests/ios/import-ui/Harness.mm'),str(ROOT/'platform/ios/game/Diagnostics.mm'),'-lz','-framework','UIKit','-framework','Foundation','-framework','UniformTypeIdentifiers','-o',str(app/'ImportUITest')])
+storm_project=out/'storm-project';storm_project.mkdir(exist_ok=True)
+(storm_project/'CMakeLists.txt').write_text(
+ 'cmake_minimum_required(VERSION 3.25)\nproject(MapImportUISupport LANGUAGES C CXX)\n'
+ f'include("{ROOT}/platform/ios/game/MapStormLib.cmake")\n')
+storm_build=out/'storm-build'
+run(['cmake','-S',str(storm_project),'-B',str(storm_build),'-G','Ninja',
+     '-DCMAKE_SYSTEM_NAME=iOS','-DCMAKE_OSX_SYSROOT='+sdk,
+     '-DCMAKE_OSX_ARCHITECTURES=arm64','-DCMAKE_OSX_DEPLOYMENT_TARGET=16.0',
+     '-DCMAKE_BUILD_TYPE=Release','-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY'],120)
+run(['cmake','--build',str(storm_build),'--target','storm','--parallel','2'],180)
+storm_include=storm_build/'_deps/map_stormlib-src/src'
+storm_archive=storm_build/'_deps/map_stormlib-build/libstorm.a'
+run(['xcrun','--sdk','iphonesimulator','clang++','-std=c++20','-O2','-fobjc-arc','-target','arm64-apple-ios16.0-simulator','-isysroot',sdk,'-Wno-deprecated-declarations','-I'+str(ROOT/'platform/ios/game'),'-I'+str(ROOT/'tools/x86recomp/src'),str(ROOT/'tests/ios/import-ui/Harness.mm'),str(ROOT/'platform/ios/game/Diagnostics.mm'),'-I'+str(storm_include),str(storm_archive),'-lbz2','-lz','-framework','UIKit','-framework','Foundation','-framework','UniformTypeIdentifiers','-framework','CoreGraphics','-framework','QuartzCore','-o',str(app/'ImportUITest')])
 (app/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleExecutable='ImportUITest',CFBundleIdentifier=bundle,CFBundleName='ImportUITest',CFBundlePackageType='APPL',CFBundleVersion='1',MinimumOSVersion='16.0',UIDeviceFamily=[1,2],UISupportedInterfaceOrientations=['UIInterfaceOrientationLandscapeLeft','UIInterfaceOrientationLandscapeRight'],UIRequiresFullScreen=True,UILaunchScreen={})))
 names=runpy.run_path(str(ROOT/'tests/test_ios_game_data_validation.py'))['NAMES']
 with zipfile.ZipFile(app/'fixture.zip','w',compression=zipfile.ZIP_DEFLATED) as archive:
  for name in names:archive.writestr('Warcraft/'+name,'synthetic input '+name)
  archive.writestr('Warcraft/Maps/Test.w3x','synthetic map')
 with zipfile.ZipFile(app/'maps-fixture.zip','w',compression=zipfile.ZIP_DEFLATED) as archive:
- archive.writestr('Pack/Standalone.w3x',b'HM3W'+bytes(508)+b'MPQ\x1a'+struct.pack('<IIHHIIII',32,32,0,3,32,32,0,0))
+ archive.writestr('Pack/Standalone.w3x',b'HM3W'+bytes(508)+b'MPQ\x1b'+struct.pack('<III',16,512,16)+bytes(496)+b'MPQ\x1a'+struct.pack('<IIHHIIII',32,32,0,3,32,32,0,0))
  archive.writestr('unneeded.txt','must not be imported')
+if a.campaign:shutil.copy2(a.campaign,app/'campaign-real.w3n')
 shutil.copy2(ROOT/'platform/ios/game/LauncherArt/frozen-citadel.png',app/'frozen-citadel.png')
+shutil.copy2(ROOT/'platform/ios/game/LauncherArt/gesture-guide-atlas.png',app/'gesture-guide-atlas.png')
 shutil.copytree(ROOT/'platform/ios/game/LauncherLegal',app/'LauncherLegal',dirs_exist_ok=True)
 run(['codesign','--force','--sign','-',str(app)])
 run(['xcrun','simctl','bootstatus',a.simulator,'-b'],180)
@@ -57,6 +71,7 @@ try:
   print('FAIL '+data['failure']+' '+json.dumps(data),flush=True)
   raise AssertionError(data['failure'])
  for name in ['standalone_map_imported','pages_checked','offline_licenses_checked','active_data_valid','failed_retry_preserved_start','recovery_pages','synthetic_only','map_copied','start_enabled','old_save_retained','cancel_hidden','layout_widths_valid','resumed']:assert data[name],name
+ if a.campaign:assert data['real_campaign_imported'],'real campaign import callback'
  rects=data['rects'];assert rects,'resource layout was not measured'
  for r in rects:
   assert 0<=r['x'] and r['x']+r['width']<=data['screen_width'],'horizontal overflow'

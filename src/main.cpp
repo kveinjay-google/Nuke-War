@@ -20,9 +20,14 @@
 #include "../platform/ios/game/CommandPopup.h"
 #include "../platform/ios/game/HudPresentation.h"
 #endif
-#ifdef REFROZEN_IOS
+#if defined(REFROZEN_IOS) || defined(REFROZEN_ANDROID)
 #include "runtime/display.h"
 #include "DisplayPolicy.h"
+#include "MobileGraphics.h"
+#endif
+
+#ifdef NUKEWAR_MAC_SETTINGS
+#include "../platform/macos/launcher/MacGraphics.h"
 #endif
 
 #ifdef REFROZEN_DYNAMIC_MODULE
@@ -56,12 +61,34 @@ recomp::GameConfig Config() {
   // OpenGL: the game's own OpenGL renderer instead of Direct3D 8.
   g.registry_dwords.push_back({std::string("HKCU\\") + kWar3Key + "\\Misc", "seenintromovie", 1});
   g.registry_dwords.push_back({std::string("HKCU\\") + kWar3Key, "Gfx OpenGL", 1});
-#ifdef REFROZEN_IOS
+#if defined(REFROZEN_IOS) || defined(REFROZEN_ANDROID)
   int width=0,height=0;recomp::DesktopSize(&width,&height);
   const auto pixels=refrozen::ios::landscapeDisplay(width,height);
-  g.registry_overrides.push_back({std::string("HKCU\\") + kWar3Key + "\\Video", "reswidth", uint32_t(pixels.width)});
-  g.registry_overrides.push_back({std::string("HKCU\\") + kWar3Key + "\\Video", "resheight", uint32_t(pixels.height)});
-  std::fprintf(stderr,"ios-display: native landscape request=%dx%d reported=%dx%d\n",pixels.width,pixels.height,width,height);
+  // Native resolution is a first-run default, not a platform requirement.
+  // The game owns saved Video settings; host fullscreen is independent of
+  // its chosen render resolution. An every-launch override discards that choice.
+  g.registry_dwords.push_back({std::string("HKCU\\") + kWar3Key + "\\Video", "reswidth", uint32_t(pixels.width)});
+  g.registry_dwords.push_back({std::string("HKCU\\") + kWar3Key + "\\Video", "resheight", uint32_t(pixels.height)});
+  for(auto size:refrozen::ios::graphics::sizes(pixels))g.extra_display_modes.push_back({size.width,size.height});
+#if defined(REFROZEN_ANDROID)
+  if(const char* value=std::getenv("REFROZEN_ANDROID_QUALITY")){
+    const std::string preset(value);
+    if(preset=="60" || preset=="80" || preset=="100"){
+      const auto size=refrozen::ios::graphics::scaled(pixels,std::stoi(preset));
+      const auto key=std::string("HKCU\\")+kWar3Key+"\\Video";
+      g.registry_startup_update={{key,"reswidth",uint32_t(size.width)},{key,"resheight",uint32_t(size.height)}};
+      g.registry_startup_update_complete=[size](bool saved){
+        std::fprintf(stderr,"android-graphics: requested %dx%d saved=%d\n",size.width,size.height,saved);
+      };
+    }
+  }
+#else
+  if(refrozen::ios::graphics::configure)refrozen::ios::graphics::configure(g,pixels);
+#endif
+  std::fprintf(stderr,"mobile-display: first-run landscape default=%dx%d reported=%dx%d; saved video settings take precedence\n",pixels.width,pixels.height,width,height);
+#endif
+#ifdef NUKEWAR_MAC_SETTINGS
+  refrozen::mac::configureGraphics(g);
 #endif
   g.lifted_dlls = {
       {"msvcr80.dll"},  // imported by war3.exe, game.dll, Storm.dll
@@ -118,7 +145,14 @@ std::string DefaultModule() { return DataFolder() + "/build/current/war3.dylib";
 
 }  // namespace
 
+#ifdef NUKEWAR_MAC_SETTINGS
+void LoadMacGroupSettings();
+#endif
+
 int main(int argc, char** argv) {
+#ifdef NUKEWAR_MAC_SETTINGS
+  LoadMacGroupSettings();
+#endif
   const char* env = std::getenv("REFROZEN_GAME_DIR");
 #ifdef REFROZEN_DYNAMIC_MODULE
   std::string game_dir = env ? env : DataFolder() + "/game";
@@ -154,7 +188,7 @@ int main(int argc, char** argv) {
   if (!LoadGameModule(module)) return 3;
 #endif
 #ifndef REFROZEN_DYNAMIC_MODULE
-#ifndef REFROZEN_IOS
+#if !defined(REFROZEN_IOS) && !defined(REFROZEN_ANDROID)
   refrozen::ios::hud::requested.store(std::getenv("REFROZEN_NATIVE_HUD")!=nullptr);
   if(refrozen::ios::hud::requested.load()){
     refrozen::ios::hud::install();
@@ -181,6 +215,10 @@ int main(int argc, char** argv) {
     playerData=std::filesystem::path(home)/".local/share";
 #endif
   }
-  if(!playerData.empty())refrozen::ios::migratePlayerName(playerData/"refrozen/registry.txt");
+  if(!playerData.empty()){
+    const auto writableData=playerData/"refrozen";
+    refrozen::ios::migratePlayerName(writableData/"registry.txt");
+    refrozen::ios::migrateCampaignPlayerNames(writableData/"install");
+  }
   return recomp::RunProcess(Config(), exe.string(), game_dir, args);
 }
